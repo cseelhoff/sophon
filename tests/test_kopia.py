@@ -293,6 +293,8 @@ class KopiaRoleTests(unittest.TestCase):
                 auth_svc["labels"]["traefik.http.routers.kopia-auth.rule"],
                 "Host(`kopia.dev.invalid`) && (PathPrefix(`/auth/`) || Path(`/oauth2/callback`))",
             )
+            self.assertEqual(auth_svc["labels"]["traefik.http.routers.kopia-auth.tls.domains[0].main"], "dev.invalid")
+            self.assertEqual(auth_svc["labels"]["traefik.http.routers.kopia-auth.tls.domains[0].sans"], "*.dev.invalid")
             self.assertNotIn("KOPIA_PASSWORD", auth_svc["environment"])
             self.assertNotIn("KOPIA_SFTP_PRIVATE_KEY_B64", auth_svc["environment"])
 
@@ -453,7 +455,7 @@ class KopiaAuthServerTests(unittest.TestCase):
 
         with patch.object(kopia_auth, "exchange_oidc_code", side_effect=self._fake_exchange), \
              patch.object(kopia_auth, "fetch_jwks", return_value=self.jwks):
-            # Non-admin user is denied 403.
+            # Non-admin user is denied 403, and Sign out redirects to Keycloak logout to allow account switching.
             self.next_groups = ["nexus-developers"]
             status, _, _, denied_html = self._request(
                 "GET",
@@ -461,7 +463,13 @@ class KopiaAuthServerTests(unittest.TestCase):
                 headers={"Cookie": pkce_cookie},
             )
             self.assertEqual(status, 403)
-            self.assertIn("/auth/logout", denied_html)
+            self.assertIn("/auth/logout?oidc=1", denied_html)
+            status, deny_logout_hdrs, _, _ = self._request("GET", "/auth/logout?oidc=1")
+            self.assertEqual(status, 302)
+            self.assertIn(
+                "https://auth.sophon.example.com/realms/sophon/protocol/openid-connect/logout",
+                deny_logout_hdrs["Location"],
+            )
 
             # Admin user succeeds, PKCE verifier matches S256 challenge, and forwardAuth injects Basic header.
             self.next_groups = ["arcane-admins"]
@@ -596,6 +604,20 @@ class KopiaAuthServerTests(unittest.TestCase):
         status, hdrs, _, _ = self._request("GET", "/internal/verify", headers={"Authorization": bad_basic})
         self.assertEqual(status, 401)
         self.assertNotIn("WWW-Authenticate", hdrs)
+
+        # Malformed Host / Origin / X-Forwarded-Uri fail closed without uncaught ValueError.
+        for bad_host in ("[", "evil.example@kopia.sophon.example.com", "kopia.sophon.example.com:8443"):
+            status, _, _, _ = self._request("GET", "/auth/login", headers={"Host": bad_host})
+            self.assertEqual(status, 421)
+        status, _, _, _ = self._request("GET", "/internal/verify", headers={"X-Forwarded-Uri": "//["})
+        self.assertEqual(status, 400)
+        status, _, _, _ = self._request(
+            "POST",
+            "/auth/local",
+            headers={"Origin": "https://kopia.sophon.example.com:badport", "Content-Type": "application/x-www-form-urlencoded"},
+            body=b"username=admin",
+        )
+        self.assertEqual(status, 403)
 
 
 if __name__ == "__main__":

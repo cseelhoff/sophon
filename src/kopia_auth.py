@@ -32,7 +32,7 @@ from status_ui import (
     sign_cookie,
     user_has_admin_group,
     verify_cookie,
-    verify_oidc_id_token,
+    verify_oidc_token_with_jwks_retry,
 )
 
 SESSION_COOKIE = '__Host-sophon_kopia_session'
@@ -137,7 +137,10 @@ def sanitize_next_path(raw_next: str | None) -> str:
         return '/'
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
         return '/'
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return '/'
     if parsed.scheme or parsed.netloc:
         return '/'
     path = parsed.path or '/'
@@ -392,19 +395,32 @@ def make_handler(config: KopiaAuthConfig):
             self._send_html(status_code, page, extra_headers=headers)
 
         def _valid_external_host(self) -> bool:
-            raw_host = (self.headers.get('Host') or '').strip()
+            raw_host = (self.headers.get('Host') or '').strip().lower()
             if not raw_host:
                 return False
-            parsed = urlsplit(f'https://{raw_host}')
-            hostname = (parsed.hostname or '').lower().rstrip('.')
-            return hostname == config.fqdn
+            if raw_host.endswith(':443'):
+                raw_host = raw_host[:-4]
+            return raw_host.rstrip('.') == config.fqdn
 
         def _valid_same_origin(self) -> bool:
             origin = (self.headers.get('Origin') or '').strip()
             if origin:
-                parsed = urlsplit(origin)
+                try:
+                    parsed = urlsplit(origin)
+                    port = parsed.port
+                except ValueError:
+                    return False
                 hostname = (parsed.hostname or '').lower().rstrip('.')
-                if parsed.scheme.lower() != 'https' or hostname != config.fqdn or parsed.port not in (None, 443):
+                if (
+                    parsed.scheme.lower() != 'https'
+                    or hostname != config.fqdn
+                    or port not in (None, 443)
+                    or parsed.username
+                    or parsed.password
+                    or parsed.path
+                    or parsed.query
+                    or parsed.fragment
+                ):
                     return False
             fetch_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
             if fetch_site and fetch_site != 'same-origin':
@@ -426,7 +442,11 @@ def make_handler(config: KopiaAuthConfig):
 
             fwd_method = (self.headers.get('X-Forwarded-Method') or self.command or 'GET').upper()
             fwd_uri = self.headers.get('X-Forwarded-Uri') or '/'
-            fwd_path = urlsplit(fwd_uri).path or '/'
+            try:
+                fwd_path = urlsplit(fwd_uri).path or '/'
+            except ValueError:
+                self._send_json(400, {'error': 'invalid_uri'})
+                return
             accept = (self.headers.get('Accept') or '').lower()
             wants_json_only = 'application/json' in accept and 'text/html' not in accept
 
@@ -438,13 +458,15 @@ def make_handler(config: KopiaAuthConfig):
             target = config.login_url if next_path == '/' else f"{config.login_url}?{urlencode({'next': next_path})}"
             self._redirect(target)
 
-        def _handle_logout(self) -> None:
+        def _handle_logout(self, *, oidc_hint: bool = False) -> None:
             session = self._get_session()
             clear_headers = [
                 ('Set-Cookie', f'{SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'),
-                ('Set-Cookie', 'kopiaAuthCookie=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'),
+                ('Set-Cookie', 'Kopia-Auth=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'),
+                ('Set-Cookie', 'Kopia-Session-Cookie=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'),
             ]
-            if session and session.get('method') == 'oidc':
+            use_oidc_logout = (session and session.get('method') == 'oidc') or (session is None and oidc_hint)
+            if use_oidc_logout:
                 logout_url = f'{config.issuer}/protocol/openid-connect/logout?' + urlencode({
                     'client_id': config.oidc_client_id,
                     'post_logout_redirect_uri': config.login_url,
@@ -551,22 +573,13 @@ def make_handler(config: KopiaAuthConfig):
                 try:
                     token_res = exchange_oidc_code(config, code, str(login_state['verifier']))
                     id_token = str(token_res.get('id_token') or '')
-                    try:
-                        claims = verify_oidc_id_token(
-                            id_token,
-                            fetch_jwks(config),
-                            expected_issuer=config.issuer,
-                            expected_client_id=config.oidc_client_id,
-                            expected_nonce=str(login_state['nonce']),
-                        )
-                    except ValueError:
-                        claims = verify_oidc_id_token(
-                            id_token,
-                            fetch_jwks(config, force=True),
-                            expected_issuer=config.issuer,
-                            expected_client_id=config.oidc_client_id,
-                            expected_nonce=str(login_state['nonce']),
-                        )
+                    claims = verify_oidc_token_with_jwks_retry(
+                        id_token,
+                        lambda force=False: fetch_jwks(config, force=force),
+                        expected_issuer=config.issuer,
+                        expected_client_id=config.oidc_client_id,
+                        expected_nonce=str(login_state['nonce']),
+                    )
                 except Exception as exc:
                     sys.stderr.write(f'[kopia-auth] OIDC callback failed: {exc}\n')
                     self._send_login_card(
@@ -582,7 +595,7 @@ def make_handler(config: KopiaAuthConfig):
                 if not user_has_admin_group(claims, config.admin_group):
                     self._send_html(
                         403,
-                        render_forbidden_html(username, config.admin_group, logout_path='/auth/logout'),
+                        render_forbidden_html(username, config.admin_group, logout_path='/auth/logout?oidc=1'),
                         extra_headers=clear_login,
                     )
                     return
@@ -613,7 +626,8 @@ def make_handler(config: KopiaAuthConfig):
                 if (fetch_dest and fetch_dest != 'document') or fetch_site == 'cross-site':
                     self._send_json(400, {'error': 'invalid_logout_navigation'})
                     return
-                self._handle_logout()
+                oidc_hint = (params.get('oidc') or [''])[0].lower() in ('1', 'true', 'yes')
+                self._handle_logout(oidc_hint=oidc_hint)
                 return
 
             self._send_json(404, {'error': 'not_found'})

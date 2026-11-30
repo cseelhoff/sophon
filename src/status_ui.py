@@ -167,6 +167,32 @@ def verify_oidc_id_token(
     return claims
 
 
+def verify_oidc_token_with_jwks_retry(
+    id_token: str,
+    fetch_jwks_fn,
+    *,
+    expected_issuer: str,
+    expected_client_id: str,
+    expected_nonce: str | None = None,
+) -> dict:
+    try:
+        return verify_oidc_id_token(
+            id_token,
+            fetch_jwks_fn(force=False),
+            expected_issuer=expected_issuer,
+            expected_client_id=expected_client_id,
+            expected_nonce=expected_nonce,
+        )
+    except ValueError:
+        return verify_oidc_id_token(
+            id_token,
+            fetch_jwks_fn(force=True),
+            expected_issuer=expected_issuer,
+            expected_client_id=expected_client_id,
+            expected_nonce=expected_nonce,
+        )
+
+
 def user_has_admin_group(claims: dict, admin_group: str = 'arcane-admins') -> bool:
     groups = claims.get('groups') or []
     if isinstance(groups, str):
@@ -1161,22 +1187,13 @@ def make_handler(config: StatusConfig):
                 try:
                     token_res = config.exchange_code(code, callback_uri, str(login_state['verifier']))
                     id_token = str(token_res.get('id_token') or '')
-                    try:
-                        claims = verify_oidc_id_token(
-                            id_token,
-                            config.fetch_jwks(),
-                            expected_issuer=config.issuer,
-                            expected_client_id=config.oidc_client_id,
-                            expected_nonce=str(login_state['nonce']),
-                        )
-                    except ValueError:
-                        claims = verify_oidc_id_token(
-                            id_token,
-                            config.fetch_jwks(force=True),
-                            expected_issuer=config.issuer,
-                            expected_client_id=config.oidc_client_id,
-                            expected_nonce=str(login_state['nonce']),
-                        )
+                    claims = verify_oidc_token_with_jwks_retry(
+                        id_token,
+                        config.fetch_jwks,
+                        expected_issuer=config.issuer,
+                        expected_client_id=config.oidc_client_id,
+                        expected_nonce=str(login_state['nonce']),
+                    )
                 except Exception as exc:
                     sys.stderr.write(f'[sophon-status] OIDC callback failed: {exc}\n')
                     self._send_html(502, '<h1>Authentication exchange failed</h1><p><a href="/login">Retry sign-in</a></p>',

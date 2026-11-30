@@ -63,6 +63,8 @@ services:
       traefik.http.routers.kopia-auth.entrypoints: websecure
       traefik.http.routers.kopia-auth.tls: "true"
       traefik.http.routers.kopia-auth.tls.certresolver: letsencrypt
+      traefik.http.routers.kopia-auth.tls.domains[0].main: "{{ kopia_domain_clean }}"
+      traefik.http.routers.kopia-auth.tls.domains[0].sans: "*.{{ kopia_domain_clean }}"
       traefik.http.services.kopia-auth.loadbalancer.server.port: "{{ kopia_auth_port }}"
 
   kopia:

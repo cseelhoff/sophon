@@ -112,8 +112,8 @@
     kopia_auth_health.rc == 0 and
     (kopia_auth_health.stdout | trim) in ['healthy', 'unhealthy']
   failed_when: >-
-    kopia_auth_health.rc == 0 and
-    (kopia_auth_health.stdout | trim) == 'unhealthy'
+    kopia_auth_health.rc != 0 or
+    (kopia_auth_health.stdout | trim) != 'healthy'
   retries: 20
   delay: 3
   no_log: true
