@@ -154,7 +154,7 @@ def verify_oidc_id_token(
     aud = claims.get('aud')
     aud_set = {aud} if isinstance(aud, str) else set(aud or [])
     if expected_client_id not in aud_set and claims.get('azp') != expected_client_id:
-        raise ValueError('Token audience does not match sophon-status.')
+        raise ValueError(f'Token audience does not match {expected_client_id}.')
 
     current = time.time() if now is None else now
     exp = claims.get('exp')
@@ -513,9 +513,10 @@ class StatusConfig:
         os.replace(tmp_path, req_path)
 
 
-def render_forbidden_html(username: str, admin_group: str) -> str:
+def render_forbidden_html(username: str, admin_group: str, *, logout_path: str = '/logout') -> str:
     safe_user = html.escape(username or 'authenticated user')
     safe_group = html.escape(admin_group)
+    safe_logout = html.escape(logout_path, quote=True)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -535,7 +536,7 @@ def render_forbidden_html(username: str, admin_group: str) -> str:
   <div class="card">
     <h1>Administrator group required</h1>
     <p>Signed in as <code>{safe_user}</code>, which is not a member of the <code>{safe_group}</code> group in Keycloak/OpenLDAP.</p>
-    <a class="btn" href="/logout">Sign out</a>
+    <a class="btn" href="{safe_logout}">Sign out</a>
   </div>
 </body>
 </html>"""

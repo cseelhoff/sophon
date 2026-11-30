@@ -1,0 +1,28 @@
+log:
+  level: info
+
+runner:
+  file: /data/.runner
+  capacity: 2
+  timeout: 30m
+  shutdown_timeout: 30s
+  insecure: false
+  fetch_timeout: 5s
+  fetch_interval: 2s
+  fetch_interval_max: 5s
+  labels:
+    - "sophon-iac:host"
+    - "ubuntu-latest:host"
+
+cache:
+  enabled: false
+
+container:
+  require_docker: false
+
+host:
+  workdir_parent: /tmp/act
+
+metrics:
+  enabled: true
+  addr: "127.0.0.1:9101"

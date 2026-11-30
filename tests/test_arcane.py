@@ -246,6 +246,140 @@ class ArcaneAndComposeTests(unittest.TestCase):
         self.assertEqual(actions_drift, ['gitea:updated_branch_protection:ops/workloads:main'])
         self.assertFalse(bp_state['enable_push'])
 
+        # 3) reconcile_arcane deletes any legacy Stage-2 `gitea-runner` GitOpsSync (instead of creating one)
+        #    and mints a fresh ARCANE_API_KEY when Arcane has no matching key (e.g. standby promotion).
+        deleted_syncs: list[str] = []
+
+        def fake_http_arcane(method, url, *, ctx, headers=None, json_body=None, form_body=None, expected=(200, 201, 204)):
+            if method == 'POST' and url.endswith('/api/auth/login'):
+                return 200, {'data': {'token': 'jwt-1'}}
+            if method == 'GET' and '/api/gitops/repositories?limit=100' in url:
+                return 200, {'data': [{'id': 'repo-1', 'name': 'ops-workloads', 'url': 'https://git.step4.example/ops/workloads.git'}]}
+            if method == 'GET' and '/api/apikeys?limit=100' in url:
+                return 200, {'data': []}
+            if method == 'POST' and url.endswith('/api/apikeys'):
+                return 201, {'data': {'id': 'key-1', 'key': 'arc_scoped_key'}}
+            if method == 'GET' and '/api/gitops/repositories?limit=5' in url:
+                self.assertEqual(headers, {'X-API-Key': 'arc_scoped_key'})
+                return 200, {'data': []}
+            if method == 'GET' and '/api/agents/0/gitops/syncs?limit=100' in url:
+                return 200, {'data': [
+                    {'id': 'sync-runner', 'name': 'gitea-runner', 'projectName': 'gitea-runner', 'composePath': 'gitea-runner/compose.yaml'},
+                    {'id': 'sync-app', 'name': 'cyberchef', 'projectName': 'cyberchef', 'composePath': 'cyberchef/compose.yaml'},
+                ]}
+            if method == 'DELETE' and url.endswith('/api/agents/0/gitops/syncs/sync-runner'):
+                deleted_syncs.append('sync-runner')
+                return 204, None
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        arc_cfg = dict(
+            cfg,
+            domain_name='step4.example',
+            arcane_url='https://arcane.step4.example',
+            arcane_admin_user='admin',
+            arcane_admin_password='secret',
+        )
+        actions_arc: list[str] = []
+        with patch.object(mod, 'http_json', side_effect=fake_http_arcane):
+            minted = mod.reconcile_arcane(arc_cfg, None, 'reg-tok-2', {'ARCANE_API_KEY'}, actions_arc)
+        self.assertEqual(minted, 'arc_scoped_key')
+        self.assertEqual(deleted_syncs, ['sync-runner'])
+        self.assertEqual(
+            actions_arc,
+            [
+                'arcane:minted_scoped_apikey:ops-gitops-ci',
+                'arcane:deleted_legacy_gitops_sync:gitea-runner',
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which('ansible-playbook'), 'Ansible is required')
+    def test_gitea_runner_deploys_in_stage1_and_removes_in_standby_restore(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            stacks = directory / 'stacks'
+            arc_tar = directory / 'getarcaneapp-manager_v3.0.1.tar'
+            run_tar = directory / 'sophon-act-runner_0.6.1.tar'
+            arc_tar.write_bytes(b'arc-tar')
+            run_tar.write_bytes(b'runner-tar')
+            calls = directory / 'docker-calls.jsonl'
+            docker = directory / 'bin/docker'
+            docker.parent.mkdir()
+            docker.write_text(
+                f'#!{sys.executable}\n'
+                'import json, sys\n'
+                f'with open({str(calls)!r}, "a") as out:\n'
+                '    out.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                'if "inspect" in sys.argv:\n'
+                '    print("healthy")\n'
+                'elif "compose" in sys.argv:\n'
+                '    sys.stderr.write("Container Creating\\n")\n'
+            )
+            docker.chmod(0o755)
+            fake_cfg = directory / 'fake_configure_gitops_ci.py'
+            fake_cfg.write_text(
+                f'#!{sys.executable}\n'
+                'import json, sys\n'
+                'payload = json.load(sys.stdin)\n'
+                'assert payload["domain_name"] == "step4.example"\n'
+                'print(json.dumps({"changed": True, "actions": ["ok"], "runner_registration_token": "tok$secret"}))\n'
+            )
+            fake_cfg.chmod(0o755)
+
+            variables = yaml.safe_load((ROOT / 'group_vars/all.yml').read_text())
+            variables.update(yaml.safe_load((ROOT / 'roles/arcane/defaults/main.yml').read_text()))
+            variables.update(
+                domain_name='Step4.Example.',
+                infravm_ip='10.0.60.3',
+                keycloak_hostname='auth',
+                keycloak_domain='step4.example',
+                keycloak_realm='sophon',
+                keycloak_admin_password='kc-pw',
+                gitea_admin_password='gt-pw',
+                arcane_admin_password='arc-pw',
+                keycloak_arcane_client_secret='oidc-client-secret',
+                arcane_encryption_key='hex:' + 'b' * 64,
+                arcane_stacks_dir=str(stacks),
+                compose_stacks_dir=str(stacks),
+                compose_engine_host='unix:///fixture/podman.sock',
+                arcane_image_tars=[str(arc_tar)],
+                arcane_runner_image_tars=[str(run_tar)],
+                role_path=str(ROOT / 'roles/arcane'),
+            )
+
+            # Deploy gitea-runner stack via gitops_ci.yml (stubbing configure_gitops_ci.py via temporary role copy)
+            role_copy = directory / 'roles/arcane'
+            shutil.copytree(ROOT / 'roles/arcane', role_copy)
+            shutil.copy2(fake_cfg, role_copy / 'files/configure_gitops_ci.py')
+            shutil.copytree(ROOT / 'roles/compose_stack', directory / 'roles/compose_stack')
+
+            env = dict(os.environ, PATH=str(docker.parent) + os.pathsep + os.environ['PATH'],
+                       ANSIBLE_ROLES_PATH=str(directory / 'roles'))
+            with patch.dict(os.environ, env, clear=True):
+                res = run_fixture(directory, [{'ansible.builtin.include_role': {'name': 'arcane'}, 'vars': variables}])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotIn('tok$secret', res.stdout + res.stderr)
+
+            runner_dir = stacks / 'gitea-runner'
+            runner_compose = yaml.safe_load((runner_dir / 'compose.yaml').read_text())
+            svc = runner_compose['services']['gitea-runner']
+            self.assertEqual(svc['image'], f"localhost/sophon-act-runner:{variables['act_runner_version']}")
+            self.assertEqual(svc['pull_policy'], 'never')
+            self.assertEqual(svc['cap_drop'], ['ALL'])
+            self.assertIn('git.step4.example:10.0.60.3', svc['extra_hosts'])
+            self.assertIn('registry.step4.example:10.0.60.3', svc['extra_hosts'])
+            self.assertEqual(svc['environment']['GITEA_INSTANCE_URL'], 'https://git.step4.example')
+            self.assertIn('sophon.backup.enable=false', svc['labels'])
+            self.assertIn('GITEA_RUNNER_REGISTRATION_TOKEN="tok\\$secret"', (runner_dir / '.env').read_text())
+
+            # Standby restore mode removes any existing gitea-runner container and stack directory
+            standby_vars = dict(variables, prepare_restore=True)
+            with patch.dict(os.environ, env, clear=True):
+                res_sb = run_fixture(directory, [{'ansible.builtin.include_role': {'name': 'arcane'}, 'vars': standby_vars}])
+            self.assertEqual(res_sb.returncode, 0, res_sb.stdout + res_sb.stderr)
+            self.assertFalse(runner_dir.exists())
+            recorded = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertIn(['--host', 'unix:///fixture/podman.sock', 'rm', '-f', 'gitea-runner'], recorded)
+
     def test_stage1_compose_templates_define_homepage_discovery_labels(self):
         expected = {
             'keycloak': ('Identity & Access', 'Keycloak', 'keycloak.svg', True),

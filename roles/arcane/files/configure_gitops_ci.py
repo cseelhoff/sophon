@@ -8,14 +8,14 @@ Reads a JSON payload from stdin and reconciles over HTTPS REST APIs:
      `query-users`).
   2. Gitea `ops` organization, `ops/workloads` repository (if absent), and
      org-level Actions runner registration token.
-  3. Arcane `ops-workloads` GitRepository, least-privilege scoped API key
-     (`ops-gitops-ci`), and bootstrap `gitea-runner` GitOpsSync so a fresh push
-     to `ops/workloads` brings up the socketless runner automatically.
+  3. Arcane `ops-workloads` GitRepository and least-privilege scoped API key
+     (`ops-gitops-ci`), removing any legacy Stage-2 `gitea-runner` GitOpsSync
+     now that `gitea-runner` is deployed directly as a Stage-1 Core stack.
   4. Encrypted Gitea `ops` organization Actions secrets (`ARCANE_API_KEY`,
      `KEYCLOAK_CI_CLIENT_ID`, `KEYCLOAK_CI_CLIENT_SECRET`), plus idempotent
      `main` branch protection on `ops/workloads` once commits exist.
 
-Never prints secret values to stdout or stderr. Emits JSON `{"changed": bool, "actions": [...]}`.
+Emits JSON `{"changed": bool, "actions": [...], "runner_registration_token": "..."}` (consumed under Ansible `no_log: true`).
 """
 
 from __future__ import annotations
@@ -123,34 +123,6 @@ def http_json(
         return status, json.loads(raw)
     except json.JSONDecodeError:
         return status, raw
-
-
-def parse_env_lines(env_content: str) -> tuple[list[str], dict[str, str]]:
-    order: list[str] = []
-    values: dict[str, str] = {}
-    for raw_line in (env_content or "").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        if k not in values:
-            order.append(k)
-        values[k] = v
-    return order, values
-
-
-def render_env_lines(order: list[str], values: dict[str, str]) -> str:
-    out: list[str] = []
-    seen: set[str] = set()
-    for k in order:
-        if k in values and k not in seen:
-            out.append(f"{k}={values[k]}")
-            seen.add(k)
-    for k in sorted(values):
-        if k not in seen:
-            out.append(f"{k}={values[k]}")
-    return "\n".join(out)
 
 
 def reconcile_keycloak(cfg: dict[str, Any], ctx: ssl.SSLContext, actions: list[str]) -> str:
@@ -716,7 +688,7 @@ def reconcile_arcane(
             )
             actions.append(f"arcane:updated_scoped_apikey_permissions:{key_name}")
 
-    # 3. Ensure bootstrap `gitea-runner` GitOpsSync exists with registration token in envContent.
+    # 3. Remove any legacy Stage-2 `gitea-runner` GitOpsSync (gitea-runner is now a Stage-1 Core stack).
     _, syncs_resp = http_json(
         "GET",
         f"{arc_base}/api/agents/0/gitops/syncs?limit=100",
@@ -724,78 +696,20 @@ def reconcile_arcane(
         headers=arc_headers,
     )
     syncs = syncs_resp.get("data") or []
-    runner_sync = next(
-        (
-            s
-            for s in syncs
-            if s.get("name") == "gitea-runner"
+    for s in syncs:
+        if (
+            s.get("name") == "gitea-runner"
             or s.get("projectName") == "gitea-runner"
             or s.get("composePath") == "gitea-runner/compose.yaml"
-        ),
-        None,
-    )
-
-    desired_env_updates = {
-        "SOPHON_DOMAIN": cfg["domain_name"],
-        "GITEA_INSTANCE_URL": cfg["gitea_url"].rstrip("/"),
-        "ACT_RUNNER_REGISTRATION_TOKEN": reg_token,
-    }
-    if runner_sync is None:
-        env_text = render_env_lines(list(desired_env_updates.keys()), desired_env_updates)
-        http_json(
-            "POST",
-            f"{arc_base}/api/agents/0/gitops/syncs",
-            ctx=ctx,
-            headers=arc_headers,
-            json_body={
-                "name": "gitea-runner",
-                "projectName": "gitea-runner",
-                "repositoryId": repo_id,
-                "branch": "main",
-                "composePath": "gitea-runner/compose.yaml",
-                "targetType": "project",
-                "mode": "deploy",
-                "syncInterval": 5,
-                "autoSync": True,
-                "syncDirectory": True,
-                "pullImageAfterSync": False,
-                "redeployAfterSync": True,
-                "envContent": env_text,
-            },
-        )
-        actions.append("arcane:created_gitops_sync:gitea-runner")
-    else:
-        order, cur_env = parse_env_lines(runner_sync.get("envContent") or "")
-        env_changed = False
-        for k, v in desired_env_updates.items():
-            if cur_env.get(k) != v:
-                if k not in cur_env:
-                    order.append(k)
-                cur_env[k] = v
-                env_changed = True
-        if env_changed or runner_sync.get("repositoryId") != repo_id:
+        ):
             http_json(
-                "PATCH",
-                f"{arc_base}/api/agents/0/gitops/syncs/{runner_sync['id']}",
+                "DELETE",
+                f"{arc_base}/api/agents/0/gitops/syncs/{s['id']}",
                 ctx=ctx,
                 headers=arc_headers,
-                json_body={
-                    "name": runner_sync["name"],
-                    "projectName": runner_sync.get("projectName") or "gitea-runner",
-                    "repositoryId": repo_id,
-                    "branch": runner_sync.get("branch") or "main",
-                    "composePath": "gitea-runner/compose.yaml",
-                    "targetType": runner_sync.get("targetType") or "project",
-                    "mode": runner_sync.get("mode") or "deploy",
-                    "syncInterval": runner_sync.get("syncInterval") or 5,
-                    "autoSync": bool(runner_sync.get("autoSync", True)),
-                    "syncDirectory": bool(runner_sync.get("syncDirectory", True)),
-                    "pullImageAfterSync": bool(runner_sync.get("pullImageAfterSync", False)),
-                    "redeployAfterSync": bool(runner_sync.get("redeployAfterSync", True)),
-                    "envContent": render_env_lines(order, cur_env),
-                },
+                expected=(200, 204, 404),
             )
-            actions.append("arcane:updated_gitops_sync:gitea-runner")
+            actions.append("arcane:deleted_legacy_gitops_sync:gitea-runner")
 
     return new_api_key
 
@@ -838,7 +752,15 @@ def main() -> int:
             mark_changed_when_created_only=False,
         )
 
-    print(json.dumps({"changed": bool(actions), "actions": actions}))
+    print(
+        json.dumps(
+            {
+                "changed": bool(actions),
+                "actions": actions,
+                "runner_registration_token": reg_token,
+            }
+        )
+    )
     return 0
 
 

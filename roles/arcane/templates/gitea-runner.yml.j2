@@ -1,0 +1,45 @@
+services:
+  gitea-runner:
+    image: {{ act_runner_image }}
+    pull_policy: never
+    container_name: gitea-runner
+    restart: unless-stopped
+    security_opt:
+      - label=disable
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - proxy
+{% if infravm_ip | default('', true) != '' %}
+{% set runner_clean_domain = (keycloak_domain | default(domain_name)) | lower | regex_replace('\\.$', '') %}
+    extra_hosts:
+      - "{{ gitea_hostname | default('git') }}.{{ runner_clean_domain }}:{{ infravm_ip }}"
+      - "{{ keycloak_hostname | default('auth') }}.{{ runner_clean_domain }}:{{ infravm_ip }}"
+      - "{{ arcane_fqdn }}:{{ infravm_ip }}"
+      - "nexus.{{ runner_clean_domain }}:{{ infravm_ip }}"
+      - "registry.{{ runner_clean_domain }}:{{ infravm_ip }}"
+      - "registry-push.{{ runner_clean_domain }}:{{ infravm_ip }}"
+{% endif %}
+    volumes:
+      - gitea_runner_data:/data
+    environment:
+      GITEA_INSTANCE_URL: "https://{{ gitea_hostname | default('git') }}.{{ (keycloak_domain | default(domain_name)) | lower | regex_replace('\\.$', '') }}"
+      GITEA_RUNNER_NAME: "{{ arcane_gitops_runner_name }}"
+      GITEA_RUNNER_LABELS: "{{ arcane_gitops_runner_labels }}"
+      GITEA_RUNNER_REGISTRATION_TOKEN: "${GITEA_RUNNER_REGISTRATION_TOKEN}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9101/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    labels:
+      - "sophon.backup.enable=false"
+
+volumes:
+  gitea_runner_data:
+
+networks:
+  proxy:
+    external: true

@@ -13,7 +13,11 @@ never requests Arcane's database, stacks, container environment variables
 Prepare builds the custom Kopia 0.23.1 image (containing `backup.py`, `dump_proxy.py`,
 `runtime.py`, `restore.py`, and `coarse.py`) and carries it in the offline bundle.
 Configure deploys Kopia last, after the core stacks are running. Backups run in a
-normal Compose stack (`kopia` + `dump-proxy`); no host backup service or timer is installed.
+normal Compose stack (`kopia` + `dump-proxy` + `kopia-auth`); no host backup service
+or timer is installed. `kopia-auth` fronts `https://kopia.<domain>` via Traefik
+`forwardAuth`, providing primary Keycloak PKCE S256 SSO (`arcane-admins` group)
+alongside a collapsible local backup password form (`KOPIA_SERVER_USERNAME` /
+`KOPIA_SERVER_PASSWORD`) so Kopia remains reachable even if Keycloak/OpenLDAP is down.
 
 Use the newly prepared runner when installing/updating this version: pairing
 needs its Kopia binary, OpenSSH client and Paramiko. Preparing media alone does

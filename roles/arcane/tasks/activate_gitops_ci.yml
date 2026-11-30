@@ -1,0 +1,82 @@
+---
+- name: Wait for Keycloak, Gitea, and Arcane containers before GitOps CI promotion
+  ansible.builtin.command:
+    argv:
+      - docker
+      - --host
+      - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+      - container
+      - inspect
+      - --format
+      - "{{ '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' }}"
+      - "{{ item }}"
+  loop:
+    - keycloak
+    - gitea
+    - arcane
+  register: _activate_gitops_health
+  changed_when: false
+  until: _activate_gitops_health.rc == 0 and (_activate_gitops_health.stdout | trim) in ['healthy', 'running', 'unhealthy']
+  failed_when: _activate_gitops_health.rc == 0 and (_activate_gitops_health.stdout | trim) == 'unhealthy'
+  retries: 40
+  delay: 3
+
+- name: Extract local admin credentials for GitOps CI promotion
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - |
+        import json, secrets, subprocess, sys
+
+        host, default_gitea_user = sys.argv[1], sys.argv[2]
+
+        def env_map(container: str) -> dict[str, str]:
+            raw = subprocess.check_output(
+                ["docker", "--host", host, "container", "inspect", "--format", "{{json .Config.Env}}", container],
+                text=True,
+            )
+            out: dict[str, str] = {}
+            for entry in json.loads(raw or "[]"):
+                if isinstance(entry, str) and "=" in entry:
+                    k, v = entry.split("=", 1)
+                    out[k] = v
+            return out
+
+        kc = env_map("keycloak")
+        arc = env_map("arcane")
+        token = subprocess.check_output(
+            [
+                "docker", "--host", host, "exec", "-u", "1000:1000", "gitea",
+                "gitea", "admin", "user", "generate-access-token",
+                "--username", default_gitea_user,
+                "--token-name", f"sophon-gitops-activate-{secrets.token_hex(6)}",
+                "--scopes", "all",
+                "--raw",
+            ],
+            text=True,
+        ).strip().splitlines()[-1].strip()
+
+        print(json.dumps({
+            "keycloak_admin_user": kc.get("KC_BOOTSTRAP_ADMIN_USERNAME") or "admin",
+            "keycloak_admin_password": kc["KC_BOOTSTRAP_ADMIN_PASSWORD"],
+            "arcane_admin_user": arc.get("ARCANE_DEFAULT_ADMIN_USERNAME") or "admin",
+            "arcane_admin_password": arc["ARCANE_DEFAULT_ADMIN_PASSWORD"],
+            "gitea_admin_user": default_gitea_user,
+            "gitea_admin_password": token,
+        }))
+      - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+      - "{{ gitea_admin_user | default('siteadmin') }}"
+  register: _activate_gitops_creds
+  changed_when: false
+  no_log: true
+
+- name: Reconcile Stage-2 GitOps CI credentials and deploy Gitea runner on promoted VM
+  ansible.builtin.include_tasks: gitops_ci.yml
+  vars:
+    keycloak_admin_user: "{{ (_activate_gitops_creds.stdout | from_json).keycloak_admin_user }}"
+    keycloak_admin_password: "{{ (_activate_gitops_creds.stdout | from_json).keycloak_admin_password }}"
+    arcane_admin_user: "{{ (_activate_gitops_creds.stdout | from_json).arcane_admin_user }}"
+    arcane_admin_password: "{{ (_activate_gitops_creds.stdout | from_json).arcane_admin_password }}"
+    gitea_admin_user: "{{ (_activate_gitops_creds.stdout | from_json).gitea_admin_user }}"
+    gitea_admin_password: "{{ (_activate_gitops_creds.stdout | from_json).gitea_admin_password }}"

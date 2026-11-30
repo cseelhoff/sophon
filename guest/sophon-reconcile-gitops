@@ -282,7 +282,7 @@ chmod -R a+rX "$work_dir"
 
 declare -A core_stacks=(
     [coredns]=1 [traefik]=1 [cloudflared]=1 [openldap]=1
-    [keycloak]=1 [gitea]=1 [nexus]=1 [arcane]=1 [kopia]=1
+    [keycloak]=1 [gitea]=1 [gitea-runner]=1 [nexus]=1 [arcane]=1 [status]=1 [kopia]=1
 )
 
 snapshot_groups=""

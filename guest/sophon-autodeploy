@@ -87,7 +87,11 @@ if [[ $mode == "standby_restore" ]]; then
 fi
 
 echo "== Verifying Sophon containers and HTTPS endpoints inside guest =="
-for svc in coredns traefik ldap keycloak gitea nexus arcane kopia sophon-status; do
+expected_svcs=(coredns traefik ldap keycloak gitea nexus arcane kopia kopia-auth sophon-status)
+if [[ $mode != "standby_restore" ]]; then
+    expected_svcs+=(gitea-runner)
+fi
+for svc in "${expected_svcs[@]}"; do
     ok=0
     for _ in $(seq 1 60); do
         state=$(runuser -u sophon -- env HOME=/var/home/sophon XDG_RUNTIME_DIR=/run/user/1001 \
@@ -105,11 +109,13 @@ for svc in coredns traefik ldap keycloak gitea nexus arcane kopia sophon-status;
 done
 
 if [[ $mode == "standby_restore" ]]; then
-    if runuser -u sophon -- env HOME=/var/home/sophon XDG_RUNTIME_DIR=/run/user/1001 \
-        podman --remote=false container exists cloudflared; then
-        echo "Safety check failed: cloudflared must not be running in standby_restore mode." >&2
-        exit 1
-    fi
+    for forbidden_svc in cloudflared gitea-runner; do
+        if runuser -u sophon -- env HOME=/var/home/sophon XDG_RUNTIME_DIR=/run/user/1001 \
+            podman --remote=false container exists "$forbidden_svc"; then
+            echo "Safety check failed: ${forbidden_svc} must not be running in standby_restore mode." >&2
+            exit 1
+        fi
+    done
     kopia_ro=$(runuser -u sophon -- env HOME=/var/home/sophon XDG_RUNTIME_DIR=/run/user/1001 \
         podman --remote=false inspect --format '{{range .Config.Env}}{{println .}}{{end}}' kopia | awk -F= '$1=="KOPIA_READONLY"{print $2}')
     if [[ $kopia_ro != "true" ]]; then
@@ -134,6 +140,7 @@ verify_url "auth.${domain}" "/realms/master/.well-known/openid-configuration"
 verify_url "git.${domain}" "/api/v1/version"
 verify_url "nexus.${domain}" "/service/rest/v1/status"
 verify_url "arcane.${domain}" "/"
+verify_url "kopia.${domain}" "/auth/login"
 verify_url "status.${domain}" "/healthz"
 
 if [[ -x /usr/local/libexec/sophon-control-sync ]]; then

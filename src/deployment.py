@@ -319,6 +319,7 @@ def main(argv=None):
         allowed.add('SOPHON_ARCANE_ENCRYPTION_KEY')
         allowed.add('SOPHON_KOPIA_PREFLIGHT_COMPLETE')
         allowed.add('SOPHON_PREPARE_RESTORE')
+        allowed.add('SOPHON_PREVIOUS_INFRAVM_IP')
     for name in list(os.environ):
         if name.startswith('SOPHON_') and name not in allowed:
             os.environ.pop(name, None)

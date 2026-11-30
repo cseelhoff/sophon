@@ -88,9 +88,41 @@
     lookup('file', prepare_kopia_tar ~ '.id') != prepare_kopia_id.stdout | trim
   changed_when: true
 
+- name: Build the core Gitea Actions runner image
+  ansible.builtin.command:
+    argv: [docker, build, -t, "{{ prepare_act_runner_image }}", "{{ playbook_dir }}/roles/arcane/files/act-runner"]
+  changed_when: false
+
+- name: Read the Gitea Actions runner image ID
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ prepare_act_runner_image }}"]
+  register: prepare_act_runner_id
+  changed_when: false
+
+- name: Inspect the saved Gitea Actions runner image
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ prepare_act_runner_tar }}", "{{ prepare_act_runner_tar }}.id"]
+  register: prepare_act_runner_cache
+
+- name: Save the Gitea Actions runner archive when its source image changed
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - docker save -o "$0.tmp" "$1" && mv -- "$0.tmp" "$0" && printf %s "$2" > "$0.id"
+      - "{{ prepare_act_runner_tar }}"
+      - "{{ prepare_act_runner_image }}"
+      - "{{ prepare_act_runner_id.stdout | trim }}"
+  when: >-
+    prepare_force | bool or not prepare_act_runner_cache.results[0].stat.exists or
+    not prepare_act_runner_cache.results[1].stat.exists or
+    lookup('file', prepare_act_runner_tar ~ '.id') != prepare_act_runner_id.stdout | trim
+  changed_when: true
+
 - name: Record the complete archive list
   ansible.builtin.copy:
-    content: "{{ (prepare_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename]) | map('regex_replace', '^', 'artifacts/containers/') | list | to_nice_json }}\n"
+    content: "{{ (prepare_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename, prepare_act_runner_tar | basename]) | map('regex_replace', '^', 'artifacts/containers/') | list | to_nice_json }}\n"
     dest: "{{ prepare_manifest_path }}"
     mode: "0644"
 

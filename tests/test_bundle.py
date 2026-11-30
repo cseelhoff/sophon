@@ -298,6 +298,8 @@ class PrepareTests(unittest.TestCase):
             self.write('artifacts/containers/' + name, name)
         self.write('artifacts/containers/sophon-kopia_0.23.1.tar', 'cached-kopia')
         self.write('artifacts/containers/sophon-kopia_0.23.1.tar.id', 'sha256:cached-kopia')
+        self.write('artifacts/containers/sophon-act-runner_0.6.1.tar', 'cached-act-runner')
+        self.write('artifacts/containers/sophon-act-runner_0.6.1.tar.id', 'sha256:cached-act-runner')
         alpine_src = self.root / 'alpine-seed'
         alpine_src.mkdir()
         (alpine_src / '.alpine-release').write_text('3.24.4\n')
@@ -315,7 +317,7 @@ class PrepareTests(unittest.TestCase):
         (forbidden / 'docker').write_text('\n'.join([
             '#!/bin/sh',
             'case "$1 $2" in',
-            f'  "image inspect") if [ "$5" = "localhost/sophon-kopia:0.23.1" ]; then echo sha256:cached-kopia; elif [ "$5" = "localhost/sophon-backup-os:3.24.4" ]; then echo sha256:cached-backup-os; else cat "{image_id}"; fi; exit 0 ;;',
+            f'  "image inspect") if [ "$5" = "localhost/sophon-kopia:0.23.1" ]; then echo sha256:cached-kopia; elif [ "$5" = "localhost/sophon-act-runner:0.6.1" ]; then echo sha256:cached-act-runner; elif [ "$5" = "localhost/sophon-backup-os:3.24.4" ]; then echo sha256:cached-backup-os; else cat "{image_id}"; fi; exit 0 ;;',
             '  "build "*) for last do :; done; if [ "$last" = "-" ]; then cat >/dev/null; fi; exit 0 ;;',
             'esac',
             f'echo "$1" >> "{attempted}"',
@@ -340,6 +342,8 @@ class PrepareTests(unittest.TestCase):
                 'arcane_image_tarname': 'getarcaneapp-manager_v3.0.1.tar',
                 'kopia_image': 'localhost/sophon-kopia:0.23.1',
                 'kopia_image_tarname': 'sophon-kopia_0.23.1.tar',
+                'act_runner_image': 'localhost/sophon-act-runner:0.6.1',
+                'act_runner_image_tarname': 'sophon-act-runner_0.6.1.tar',
                 'prepare_coredns_tar': str(self.root / 'artifacts/containers/coredns-dockerdiscovery.tar'),
                 'prepare_container_images': [
                     'ghcr.io/getarcaneapp/manager:v3.0.1', 'quay.io/keycloak/keycloak:26.8.1'],
@@ -364,7 +368,7 @@ class PrepareTests(unittest.TestCase):
         manifest = json.loads((self.root / 'artifacts/containers/manifest.json').read_text())
         self.assertEqual([Path(path).name for path in manifest], [
             'getarcaneapp-manager_v3.0.1.tar', 'keycloak-keycloak_26.8.1.tar',
-            'coredns-dockerdiscovery.tar', 'sophon-kopia_0.23.1.tar'])
+            'coredns-dockerdiscovery.tar', 'sophon-kopia_0.23.1.tar', 'sophon-act-runner_0.6.1.tar'])
         # A changed runner image must be re-saved (saving is the only thing that should be attempted).
         image_id.write_text('sha256:rebuilt')
         changed = run()

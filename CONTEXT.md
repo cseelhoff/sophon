@@ -59,9 +59,9 @@ arbitrary `/exec`, `/stop`, `/start` and `/archive` endpoints are rejected.
 excluded from backups) file blob stores. Gitea's built-in package registry is disabled (`GITEA__packages__ENABLED=false`).
 
 **Pure GitOps workload**: a Stage-2 application stack committed declaratively in Gitea (default `ops/workloads`)
-referencing immutable images in `registry.<domain>` and `sophon.backup.*` labels, reconciled onto InfraVM by Arcane
-inbound webhooks or `sophon-reconcile-gitops` during `standby_restore` drills without giving CI runners host socket
-access or long-lived Arcane admin credentials.
+referencing immutable images in `registry.<domain>` and `sophon.backup.*` labels, reconciled onto InfraVM by the
+Stage-1 socketless `gitea-runner` (`sophon-iac`) and Arcane API key (`ops-gitops-ci`), or by `sophon-reconcile-gitops`
+during `standby_restore` drills (where `gitea-runner` stays stopped until `sophon-activate` promotes the node).
 
 **Appliance Status & Cutover UI (`sophon-status`)**: the LAN-only (`CF_EXCLUDE`), Keycloak PKCE OIDC-authenticated
 (`arcane-admins`) status and disaster-recovery cutover console served at `https://status.<domain>` (leaving the bare

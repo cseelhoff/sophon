@@ -37,7 +37,7 @@ sh sophon-provision.sh            # PowerShell: .\sophon-provision.ps1
 | **Keycloak** + **OpenLDAP** | `https://auth.<domain>`, `ldap.<domain>` | Central OIDC/SSO identity provider backed by OpenLDAP (`arcane-admins`, `nexus-admins`, `nexus-developers`) |
 | **Gitea** | `https://git.<domain>` | Git hosting, Gitea Actions CI/CD, and file-backed Git LFS |
 | **Sonatype Nexus Repository** | `https://nexus.<domain>`, `registry.<domain>`, `registry-push.<domain>` | Unified hosted + upstream caching proxy registry for OCI containers, PyPI, npm, APT, Maven, Cargo, and Raw artifacts |
-| **Kopia** | `https://kopia.<domain>` | Encrypted, deduplicated `6h` hot backups (`pg_dumpall`, `slapcat`, Btrfs CoW volume staging) + optional weekly Btrfs snapshots over SFTP |
+| **Kopia** | `https://kopia.<domain>` | Encrypted, deduplicated `6h` hot backups (`pg_dumpall`, `slapcat`, Btrfs CoW volume staging) + optional weekly Btrfs snapshots over SFTP, with Keycloak SSO + break-glass local login |
 | **Traefik** + **CoreDNS** (+ **Cloudflared**) | `https://traefik.<domain>`, `dns.<domain>` | Wildcard Let's Encrypt TLS termination, container-aware split-horizon DNS, and optional Cloudflare Tunnel publishing |
 
 ---

@@ -155,7 +155,7 @@ Because `arcane` is a reconstructible management stack (`sophon.backup.enable=fa
    - Kopia mounts the SFTP repository with the confined read-only `sophon-restore` SSH key and `KOPIA_READONLY=true`.
    - CI runners are never auto-started on a `standby_restore` node so drill VMs cannot poll or steal jobs from production Gitea.
 3. **Optional Declarative GitOps Reconciler (`sophon-reconcile-gitops`):**
-   - A guest helper `/usr/local/bin/sophon-reconcile-gitops` (invoked automatically by `sophon-autodeploy` after `sophon-restore` when `ops/workloads` exists in local Gitea, or manually by operators) authenticates to local Arcane using `arcane_admin_password`, registers `registry.<domain>` (`sophon-pull`), registers any `compose.yaml` stack directories discovered in local `https://git.<domain>/ops/workloads.git` (skipping stacks carrying `x-sophon-standby: skip` such as `gitea-runner`), triggers GitOps sync, and restores any Kopia backup groups belonging to those reconciled workloads (`sophon-restore --group <workload>`).
+   - A guest helper `/usr/local/bin/sophon-reconcile-gitops` (invoked automatically by `sophon-autodeploy` after `sophon-restore` when `ops/workloads` exists in local Gitea, or manually by operators) registers `registry.<domain>` (`sophon-pull`), deploys any Stage-2 `compose.yaml` stack directories discovered in local `https://git.<domain>/ops/workloads.git` (skipping stacks carrying `x-sophon-standby: skip` such as `adguardhome` and `ludus`, while Stage-1 keeps `gitea-runner` stopped until `sophon-activate`), and restores any Kopia backup groups belonging to those reconciled workloads (`sophon-restore --group <workload>`).
 
 ---
 

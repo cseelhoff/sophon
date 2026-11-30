@@ -20,6 +20,51 @@ services:
       timeout: 5s
       retries: 6
 
+  kopia-auth:
+    image: {{ kopia_auth_image }}
+    pull_policy: never
+    container_name: kopia-auth
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["label=disable", "no-new-privileges:true"]
+    entrypoint: ["python3", "/app/kopia_auth.py"]
+    networks: [proxy]
+{% if infravm_ip | default('', true) != '' %}
+    extra_hosts:
+      - "{{ keycloak_hostname | default('auth', true) }}.{{ kopia_domain_clean }}:{{ infravm_ip }}"
+{% endif %}
+    environment:
+      KOPIA_AUTH_DOMAIN: {{ kopia_domain_clean | to_json }}
+      KOPIA_AUTH_PORT: "{{ kopia_auth_port }}"
+      KOPIA_AUTH_OIDC_REALM: {{ kopia_auth_oidc_realm | to_json }}
+      KOPIA_AUTH_OIDC_CLIENT_ID: {{ kopia_auth_oidc_client_id | to_json }}
+      KOPIA_AUTH_ADMIN_GROUP: {{ kopia_auth_admin_group | to_json }}
+      KOPIA_SERVER_USERNAME: ${KOPIA_SERVER_USERNAME:-admin}
+      KOPIA_SERVER_PASSWORD: ${KOPIA_SERVER_PASSWORD:?Set the UI password}
+      KOPIA_AUTH_SESSION_SECRET: ${KOPIA_AUTH_SESSION_SECRET:?Set the Kopia auth session secret}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - {{ kopia_auth_script_host_path }}:/app/kopia_auth.py:ro
+      - {{ kopia_status_script_host_path }}:/app/status_ui.py:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ kopia_auth_port }}/healthz', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    labels:
+      coredns.dockerdiscovery.cf_tunnel: "false"
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.kopia-auth.rule: "Host(`{{ kopia_fqdn }}`) && (PathPrefix(`/auth/`) || Path(`/oauth2/callback`))"
+      traefik.http.routers.kopia-auth.priority: "100"
+      traefik.http.routers.kopia-auth.entrypoints: websecure
+      traefik.http.routers.kopia-auth.tls: "true"
+      traefik.http.routers.kopia-auth.tls.certresolver: letsencrypt
+      traefik.http.services.kopia-auth.loadbalancer.server.port: "{{ kopia_auth_port }}"
+
   kopia:
     image: {{ kopia_image }}
     pull_policy: never
@@ -87,8 +132,12 @@ services:
       traefik.http.routers.kopia.entrypoints: websecure
       traefik.http.routers.kopia.tls: "true"
       traefik.http.routers.kopia.tls.certresolver: letsencrypt
-      traefik.http.routers.kopia.tls.domains[0].main: "{{ domain_name }}"
-      traefik.http.routers.kopia.tls.domains[0].sans: "*.{{ domain_name }}"
+      traefik.http.routers.kopia.tls.domains[0].main: "{{ kopia_domain_clean }}"
+      traefik.http.routers.kopia.tls.domains[0].sans: "*.{{ kopia_domain_clean }}"
+      traefik.http.routers.kopia.middlewares: "kopia-forward-auth"
+      traefik.http.middlewares.kopia-forward-auth.forwardauth.address: "http://kopia-auth:{{ kopia_auth_port }}/internal/verify"
+      traefik.http.middlewares.kopia-forward-auth.forwardauth.trustForwardHeader: "true"
+      traefik.http.middlewares.kopia-forward-auth.forwardauth.authResponseHeaders: "Authorization"
       traefik.http.services.kopia.loadbalancer.server.port: "51515"
 {% if kopia_coarse_enabled | bool %}
 

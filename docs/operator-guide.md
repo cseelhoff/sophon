@@ -151,7 +151,9 @@ Stacks with one-shot setup containers such as `gitea-init` and `traefik-init` no
 
 ### 5.1 Using the Kopia Web UI (`https://kopia.<domain>`)
 
-Sign in at `https://kopia.<domain>` (`admin` by default) and switch the top-left filter from **Local Snapshots** to **All Snapshots** to view `/sophon-state` (and `/sophon-coarse` if enabled):
+Open `https://kopia.<domain>` and click **Sign in with Keycloak** (requires membership in `arcane-admins`). If Keycloak or OpenLDAP is unavailable during a disaster-recovery drill, expand **Use local backup password** on the sign-in card to log in with the local Kopia server credentials (`admin` + `SOPHON_KOPIA_SERVER_PASSWORD`). Visit `https://kopia.<domain>/auth/logout` to sign out.
+
+Once signed in, switch the top-left filter from **Local Snapshots** to **All Snapshots** to view `/sophon-state` (and `/sophon-coarse` if enabled):
 
 ![Kopia Web UI showing /sophon-state and /sophon-coarse snapshot sources](./images/10b-kopia-ui-snapshots.png)
 

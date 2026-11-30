@@ -96,6 +96,29 @@
       ansible.builtin.fail:
         msg: "Kopia deployment failed: {{ kopia_startup_error }}"
 
+- name: Wait for Kopia SSO authentication sidecar
+  ansible.builtin.command:
+    argv:
+      - docker
+      - --host
+      - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+      - container
+      - inspect
+      - --format
+      - "{{ '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' }}"
+      - kopia-auth
+  register: kopia_auth_health
+  until: >-
+    kopia_auth_health.rc == 0 and
+    (kopia_auth_health.stdout | trim) in ['healthy', 'unhealthy']
+  failed_when: >-
+    kopia_auth_health.rc == 0 and
+    (kopia_auth_health.stdout | trim) == 'unhealthy'
+  retries: 20
+  delay: 3
+  no_log: true
+  changed_when: false
+
 - name: Wait for the initial primary backup to finish when scheduled backups are enabled
   ansible.builtin.command:
     argv:

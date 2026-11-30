@@ -6,6 +6,8 @@ arcane_port: 3552
 arcane_stacks_dir: "/var/lib/sophon/stacks"
 arcane_image_tars:
   - "{{ sophon_containers_dir }}/{{ arcane_image_tarname }}"
+arcane_runner_image_tars:
+  - "{{ sophon_containers_dir }}/{{ act_runner_image_tarname }}"
 
 arcane_oidc_issuer_url: >-
   https://{{ keycloak_hostname | default('auth') }}.{{ keycloak_domain | default(domain_name) | lower | regex_replace('\.$', '') }}/realms/{{ keycloak_realm }}
@@ -27,9 +29,12 @@ arcane_environment:
     value: "{{ arcane_oidc_role_mappings | to_json }}"
 
 # Stage-2 Gitea Actions GitOps CI bootstrap (least-privilege Keycloak + Arcane
-# credentials seeded into Gitea `ops` organization Actions secrets).
+# credentials seeded into Gitea `ops` organization Actions secrets, plus the
+# socketless Stage-1 `gitea-runner` stack).
 arcane_gitops_ci_enabled: true
 arcane_gitops_ci_client_id: "ops-gitops-ci"
 arcane_gitops_gitea_org: "ops"
 arcane_gitops_gitea_repo: "workloads"
+arcane_gitops_runner_name: "sophon-iac-runner"
+arcane_gitops_runner_labels: "sophon-iac:host,ubuntu-latest:host"
 

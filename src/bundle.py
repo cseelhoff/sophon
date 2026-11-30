@@ -24,7 +24,7 @@ PROJECT = (
     *(f'roles/{role}' for role in ('compose_stack', 'arcane', 'coredns', 'traefik',
                                    'cloudflared', 'kopia', 'openldap', 'keycloak', 'gitea', 'nexus', 'status')),
     'src/console.py', 'src/activate.py', 'src/deployment.py', 'src/certificates.py',
-    'src/backup_destination.py', 'src/status_ui.py',
+    'src/backup_destination.py', 'src/status_ui.py', 'src/kopia_auth.py',
 )
 GUEST = (
     'host-bootstrap.sh', 'sophon-deploy', 'sophon-restore', 'sophon-activate', 'sophon-refresh-certs',

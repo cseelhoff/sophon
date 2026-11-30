@@ -1,19 +1,32 @@
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import base64
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import struct
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.parse
+import urllib.request
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import yaml
 
 from test_deployment import ROOT, run_fixture
 from test_console import service_values
+
+sys.path.insert(0, str(ROOT / "src"))
+import bundle
+import kopia_auth
 
 
 class KopiaRoleTests(unittest.TestCase):
@@ -257,8 +270,332 @@ class KopiaRoleTests(unittest.TestCase):
                 ],
             )
 
-            kopia = yaml.safe_load((directory / "kopia.yml").read_text())["services"]["kopia"]
+            kopia_compose = yaml.safe_load((directory / "kopia.yml").read_text())["services"]
+            kopia = kopia_compose["kopia"]
             self.assertEqual(kopia["environment"]["KOPIA_READONLY"], "${KOPIA_READONLY:-false}")
+            self.assertEqual(kopia["labels"]["traefik.http.routers.kopia.middlewares"], "kopia-forward-auth")
+            self.assertEqual(
+                kopia["labels"]["traefik.http.middlewares.kopia-forward-auth.forwardauth.address"],
+                "http://kopia-auth:8081/internal/verify",
+            )
+            self.assertEqual(
+                kopia["labels"]["traefik.http.middlewares.kopia-forward-auth.forwardauth.authResponseHeaders"],
+                "Authorization",
+            )
+
+            auth_svc = kopia_compose["kopia-auth"]
+            self.assertEqual(auth_svc["image"], "localhost/sophon:latest")
+            self.assertTrue(auth_svc["read_only"])
+            self.assertEqual(auth_svc["cap_drop"], ["ALL"])
+            self.assertEqual(auth_svc["extra_hosts"], ["auth.dev.invalid:192.0.2.3"])
+            self.assertEqual(auth_svc["labels"]["coredns.dockerdiscovery.cf_tunnel"], "false")
+            self.assertEqual(
+                auth_svc["labels"]["traefik.http.routers.kopia-auth.rule"],
+                "Host(`kopia.dev.invalid`) && (PathPrefix(`/auth/`) || Path(`/oauth2/callback`))",
+            )
+            self.assertNotIn("KOPIA_PASSWORD", auth_svc["environment"])
+            self.assertNotIn("KOPIA_SFTP_PRIVATE_KEY_B64", auth_svc["environment"])
+
+    def test_keycloak_registers_kopia_pkce_client_and_bundle_ships_sidecar(self):
+        self.assertIn("src/kopia_auth.py", bundle.PROJECT)
+        self.assertFalse(bundle.excluded("kopia_auth.py"))
+
+        kc_tasks = yaml.safe_load((ROOT / "roles/keycloak/tasks/configure.yml").read_text())
+        create_task = next(t for t in kc_tasks if t.get("name") == "Create kopia client")
+        body = create_task["ansible.builtin.uri"]["body"]
+        self.assertEqual(body["clientId"], "kopia")
+        self.assertTrue(body["publicClient"])
+        self.assertEqual(body["attributes"]["pkce.code.challenge.method"], "S256")
+        self.assertEqual(body["redirectUris"], ["https://kopia.{{ keycloak_domain }}/oauth2/callback"])
+        self.assertEqual(body["webOrigins"], ["https://kopia.{{ keycloak_domain }}"])
+        scope_task = next(t for t in kc_tasks if t.get("name") == 'Add "groups" scope as default scope on kopia client')
+        self.assertIn("default-client-scopes", scope_task["ansible.builtin.uri"]["url"])
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _int_b64url(value: int) -> str:
+    length = max(1, (value.bit_length() + 7) // 8)
+    return _b64url(value.to_bytes(length, "big"))
+
+
+def _make_rs256_jwt(private_key: rsa.RSAPrivateKey, kid: str, claims: dict) -> str:
+    header = {"alg": "RS256", "typ": "JWT", "kid": kid}
+    signing_input = f"{_b64url(json.dumps(header).encode())}.{_b64url(json.dumps(claims).encode())}".encode("ascii")
+    sig = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing_input.decode('ascii')}.{_b64url(sig)}"
+
+
+class KopiaAuthServerTests(unittest.TestCase):
+    def setUp(self):
+        self.rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pub = self.rsa_key.public_key().public_numbers()
+        self.jwks = {
+            "keys": [{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "kc-1", "n": _int_b64url(pub.n), "e": _int_b64url(pub.e)}],
+        }
+        self.next_groups = ["arcane-admins"]
+        self.fail_oidc = False
+        self.last_pkce_verifier = ""
+        self.last_nonce = ""
+
+        self.cfg = kopia_auth.KopiaAuthConfig(
+            domain="sophon.example.com",
+            kopia_username="admin",
+            kopia_password="kopia-local-password-123",
+            session_secret=b"kopia-auth-unit-test-secret-0123456789",
+        )
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), kopia_auth.make_handler(self.cfg))
+        self.port = self.server.server_address[1]
+        self.opener = urllib.request.build_opener(_NoRedirect())
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _request(self, method: str, path: str, *, headers: dict | None = None, body: bytes | None = None):
+        hdrs = {"Host": "kopia.sophon.example.com", **(headers or {})}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body, headers=hdrs, method=method)
+        try:
+            with self.opener.open(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers.items()), resp.headers.get_all("Set-Cookie") or [], resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            try:
+                raw = err.read().decode("utf-8")
+                return err.code, dict(err.headers.items()), err.headers.get_all("Set-Cookie") or [], raw
+            finally:
+                err.close()
+
+    @staticmethod
+    def _cookie_pair(set_cookies: list[str], name: str) -> str:
+        for header in set_cookies:
+            pair = header.split(";", 1)[0].strip()
+            if pair.startswith(f"{name}="):
+                return pair
+        return ""
+
+    def _fake_exchange(self, config, code: str, code_verifier: str) -> dict:
+        if self.fail_oidc:
+            raise ConnectionError("Keycloak unreachable")
+        self.last_pkce_verifier = code_verifier
+        claims = {
+            "iss": "https://auth.sophon.example.com/realms/sophon",
+            "aud": "kopia",
+            "sub": "uid-1",
+            "preferred_username": "alice",
+            "groups": list(self.next_groups),
+            "nonce": self.last_nonce,
+            "exp": int(time.time()) + 300,
+        }
+        return {"id_token": _make_rs256_jwt(self.rsa_key, "kc-1", claims)}
+
+    def test_forward_auth_oidc_login_and_rbac(self):
+        # Unauthenticated browser navigation redirects to sign-in card preserving validated relative path.
+        status, hdrs, _, _ = self._request(
+            "GET",
+            "/internal/verify",
+            headers={
+                "Host": f"127.0.0.1:{self.port}",
+                "X-Forwarded-Method": "GET",
+                "X-Forwarded-Uri": "/snapshots?source=sophon",
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        self.assertEqual(status, 302)
+        self.assertEqual(
+            hdrs["Location"],
+            "https://kopia.sophon.example.com/auth/login?next=%2Fsnapshots%3Fsource%3Dsophon",
+        )
+
+        # Open-redirect inputs sanitize back to '/'.
+        status, hdrs, _, _ = self._request(
+            "GET",
+            "/internal/verify",
+            headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "//evil.example/pwn", "Accept": "text/html"},
+        )
+        self.assertEqual(status, 302)
+        self.assertEqual(hdrs["Location"], "https://kopia.sophon.example.com/auth/login")
+
+        # Unauthenticated API calls return 401 JSON WITHOUT WWW-Authenticate (suppresses browser Basic popup).
+        status, hdrs, _, _ = self._request(
+            "GET",
+            "/internal/verify",
+            headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/v1/repo/status", "Accept": "application/json"},
+        )
+        self.assertEqual(status, 401)
+        self.assertNotIn("WWW-Authenticate", hdrs)
+
+        # Sign-in card renders primary Keycloak button + collapsed <details> local backup form.
+        status, _, set_cookies, page = self._request("GET", "/auth/login?next=%2Fsnapshots")
+        self.assertEqual(status, 200)
+        self.assertIn("Sign in with Keycloak", page)
+        self.assertIn('href="/auth/oidc?next=%2Fsnapshots"', page)
+        self.assertIn('<details class="local-box">', page)
+        self.assertIn("Use local backup password", page)
+        self.assertTrue(self._cookie_pair(set_cookies, kopia_auth.CSRF_COOKIE))
+
+        # Start PKCE OIDC flow.
+        status, hdrs, set_cookies, _ = self._request("GET", "/auth/oidc?next=%2Fsnapshots")
+        self.assertEqual(status, 302)
+        pkce_cookie = self._cookie_pair(set_cookies, kopia_auth.LOGIN_COOKIE)
+        auth_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(hdrs["Location"]).query)
+        state = auth_qs["state"][0]
+        challenge = auth_qs["code_challenge"][0]
+        self.last_nonce = auth_qs["nonce"][0]
+
+        with patch.object(kopia_auth, "exchange_oidc_code", side_effect=self._fake_exchange), \
+             patch.object(kopia_auth, "fetch_jwks", return_value=self.jwks):
+            # Non-admin user is denied 403.
+            self.next_groups = ["nexus-developers"]
+            status, _, _, denied_html = self._request(
+                "GET",
+                f"/oauth2/callback?code=code-1&state={state}",
+                headers={"Cookie": pkce_cookie},
+            )
+            self.assertEqual(status, 403)
+            self.assertIn("/auth/logout", denied_html)
+
+            # Admin user succeeds, PKCE verifier matches S256 challenge, and forwardAuth injects Basic header.
+            self.next_groups = ["arcane-admins"]
+            status, hdrs, set_cookies, _ = self._request("GET", "/auth/oidc?next=%2Fsnapshots")
+            pkce_cookie = self._cookie_pair(set_cookies, kopia_auth.LOGIN_COOKIE)
+            auth_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(hdrs["Location"]).query)
+            state = auth_qs["state"][0]
+            challenge = auth_qs["code_challenge"][0]
+            self.last_nonce = auth_qs["nonce"][0]
+
+            status, hdrs, set_cookies, _ = self._request(
+                "GET",
+                f"/oauth2/callback?code=code-2&state={state}",
+                headers={"Cookie": pkce_cookie},
+            )
+            self.assertEqual(status, 302)
+            self.assertEqual(hdrs["Location"], "/snapshots")
+            expected_challenge = _b64url(hashlib.sha256(self.last_pkce_verifier.encode("ascii")).digest())
+            self.assertEqual(expected_challenge, challenge)
+            sess_cookie = self._cookie_pair(set_cookies, kopia_auth.SESSION_COOKIE)
+            self.assertTrue(sess_cookie)
+
+        status, hdrs, _, _ = self._request("GET", "/internal/verify", headers={"Cookie": sess_cookie})
+        self.assertEqual(status, 200)
+        expected_basic = "Basic " + base64.b64encode(b"admin:kopia-local-password-123").decode("ascii")
+        self.assertEqual(hdrs["Authorization"], expected_basic)
+
+        # OIDC logout redirects through Keycloak logout endpoint and clears session cookie.
+        status, hdrs, set_cookies, _ = self._request("GET", "/auth/logout", headers={"Cookie": sess_cookie})
+        self.assertEqual(status, 302)
+        self.assertIn("https://auth.sophon.example.com/realms/sophon/protocol/openid-connect/logout", hdrs["Location"])
+        self.assertIn("Max-Age=0", "\n".join(set_cookies))
+
+    def test_keycloak_outage_fallback_local_login_csrf_and_basic_passthrough(self):
+        # Simulated Keycloak outage during callback renders Sign-in card with local form auto-opened.
+        _, hdrs, set_cookies, _ = self._request("GET", "/auth/oidc?next=%2Fpolicies")
+        pkce_cookie = self._cookie_pair(set_cookies, kopia_auth.LOGIN_COOKIE)
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(hdrs["Location"]).query)["state"][0]
+        self.fail_oidc = True
+        with patch.object(kopia_auth, "exchange_oidc_code", side_effect=self._fake_exchange):
+            status, _, set_cookies, fallback_html = self._request(
+                "GET",
+                f"/oauth2/callback?code=code-err&state={state}",
+                headers={"Cookie": pkce_cookie},
+            )
+        self.assertEqual(status, 502)
+        self.assertIn('<details class="local-box" open>', fallback_html)
+        csrf_cookie = self._cookie_pair(set_cookies, kopia_auth.CSRF_COOKIE)
+        csrf_val = re.search(r'name="csrf_token" value="([^"]+)"', fallback_html).group(1)
+
+        # Cross-origin POST is rejected.
+        form = urllib.parse.urlencode({
+            "username": "admin",
+            "password": "kopia-local-password-123",
+            "csrf_token": csrf_val,
+            "next": "/policies",
+        }).encode("utf-8")
+        status, _, _, _ = self._request(
+            "POST",
+            "/auth/local",
+            headers={"Origin": "https://evil.example", "Content-Type": "application/x-www-form-urlencoded", "Cookie": csrf_cookie},
+            body=form,
+        )
+        self.assertEqual(status, 403)
+
+        # Missing/bad CSRF is rejected.
+        bad_csrf_form = urllib.parse.urlencode({
+            "username": "admin",
+            "password": "kopia-local-password-123",
+            "csrf_token": "tampered",
+            "next": "/policies",
+        }).encode("utf-8")
+        status, _, set_cookies, retry_html = self._request(
+            "POST",
+            "/auth/local",
+            headers={"Origin": "https://kopia.sophon.example.com", "Content-Type": "application/x-www-form-urlencoded", "Cookie": csrf_cookie},
+            body=bad_csrf_form,
+        )
+        self.assertEqual(status, 400)
+        csrf_cookie = self._cookie_pair(set_cookies, kopia_auth.CSRF_COOKIE)
+        csrf_val = re.search(r'name="csrf_token" value="([^"]+)"', retry_html).group(1)
+
+        # Wrong password returns 401 with local form open.
+        wrong_pw_form = urllib.parse.urlencode({
+            "username": "admin",
+            "password": "wrong-password",
+            "csrf_token": csrf_val,
+            "next": "/policies",
+        }).encode("utf-8")
+        status, _, _, wrong_html = self._request(
+            "POST",
+            "/auth/local",
+            headers={"Origin": "https://kopia.sophon.example.com", "Content-Type": "application/x-www-form-urlencoded", "Cookie": csrf_cookie},
+            body=wrong_pw_form,
+        )
+        self.assertEqual(status, 401)
+        self.assertIn('<details class="local-box" open>', wrong_html)
+
+        # Valid local backup credentials issue session cookie and redirect 303 to /policies.
+        good_form = urllib.parse.urlencode({
+            "username": "admin",
+            "password": "kopia-local-password-123",
+            "csrf_token": csrf_val,
+            "next": "/policies",
+        }).encode("utf-8")
+        status, hdrs, set_cookies, _ = self._request(
+            "POST",
+            "/auth/local",
+            headers={"Origin": "https://kopia.sophon.example.com", "Content-Type": "application/x-www-form-urlencoded", "Cookie": csrf_cookie},
+            body=good_form,
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(hdrs["Location"], "/policies")
+        local_sess = self._cookie_pair(set_cookies, kopia_auth.SESSION_COOKIE)
+        self.assertTrue(local_sess)
+
+        # Local session authenticates forwardAuth and logs out locally without touching Keycloak.
+        status, hdrs, _, _ = self._request("GET", "/internal/verify", headers={"Cookie": local_sess})
+        self.assertEqual(status, 200)
+        self.assertTrue(hdrs["Authorization"].startswith("Basic "))
+
+        status, hdrs, _, _ = self._request("GET", "/auth/logout", headers={"Cookie": local_sess})
+        self.assertEqual(status, 302)
+        self.assertEqual(hdrs["Location"], "/auth/login")
+
+        # Programmatic HTTP Basic Auth clients still work directly, and bad Basic Auth is rejected 401.
+        good_basic = "Basic " + base64.b64encode(b"admin:kopia-local-password-123").decode("ascii")
+        bad_basic = "Basic " + base64.b64encode(b"admin:nope").decode("ascii")
+        status, hdrs, _, _ = self._request("GET", "/internal/verify", headers={"Authorization": good_basic})
+        self.assertEqual(status, 200)
+        self.assertEqual(hdrs["Authorization"], good_basic)
+        status, hdrs, _, _ = self._request("GET", "/internal/verify", headers={"Authorization": bad_basic})
+        self.assertEqual(status, 401)
+        self.assertNotIn("WWW-Authenticate", hdrs)
 
 
 if __name__ == "__main__":

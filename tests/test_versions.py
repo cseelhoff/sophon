@@ -29,6 +29,15 @@ class VersionTests(unittest.TestCase):
         for image in re.findall(r'^FROM (\S+)', text, re.MULTILINE):
             self.assertRegex(image.rsplit(':', 1)[1], r'^\d+\.\d+\.\d+(?:-[\w.-]+)?$')
 
+    def test_act_runner_pin_matches_its_core_image_and_archive(self):
+        variables = yaml.safe_load((ROOT / 'group_vars/all.yml').read_text())
+        text = (ROOT / 'roles/arcane/files/act-runner/Dockerfile').read_text()
+        self.assertIn('FROM docker.io/gitea/act_runner:' + variables['act_runner_version'], text)
+        self.assertIn('{{ act_runner_version }}', variables['act_runner_image'])
+        self.assertIn('{{ act_runner_version }}', variables['act_runner_image_tarname'])
+        for image in re.findall(r'^FROM (\S+)', text, re.MULTILINE):
+            self.assertRegex(image.rsplit(':', 1)[1], r'^\d+\.\d+\.\d+(?:-[\w.-]+)?$')
+
     def test_prepare_caches_exactly_the_deployed_upstream_images(self):
         variables = yaml.safe_load((ROOT / 'group_vars/all.yml').read_text())
         traefik, gitea, nexus, keycloak, ldap, tunnel = map(
@@ -92,8 +101,8 @@ class VersionTests(unittest.TestCase):
             result = run_fixture(directory, [{
                 'ansible.builtin.copy': {
                     'dest': str(output),
-                    'content': "{{ {'prepared': prepare_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename], "
-                               "'deployed': arcane_image_tars + traefik_image_tars + cloudflared_image_tars + gitea_image_tars "
+                    'content': "{{ {'prepared': prepare_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename, prepare_act_runner_tar | basename], "
+                               "'deployed': arcane_image_tars + arcane_runner_image_tars + traefik_image_tars + cloudflared_image_tars + gitea_image_tars "
                                "+ nexus_image_tars + keycloak_image_tars + openldap_image_tars + coredns_image_tars + kopia_image_tars} | to_json }}",
                 },
                 'vars': variables,

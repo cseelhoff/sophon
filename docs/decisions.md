@@ -113,7 +113,8 @@ The choices the design rests on, newest understanding first. Each is cheap to st
     hosts (`nexus.<domain>`, `registry.<domain>`, `registry-push.<domain>`). Proprietary and irreplaceable
     artifacts use the backed-up `hosted` blob store (`/nexus-data/blobs/hosted`, including write-once `raw-vault`),
     while internet upstream caches (`proxy-cache`) and large re-obtainable local files (`scratch` / `raw-scratch`)
-    are omitted from `sophon.backup.paths`. Stage-2 CI (`act_runner`) stays isolated from `podman.sock` and
-    pushes immutable images to `registry-push.<domain>`, commits digests to pure GitOps repositories
-    (`ops/workloads` in Gitea), and triggers Arcane pull sync—reconciled locally during `standby_restore`
-    drills by `sophon-reconcile-gitops` without touching production ([nexus-and-gitops-plan.md](nexus-and-gitops-plan.md)).
+    are omitted from `sophon.backup.paths`. Stage-1 builds and carries the socketless `gitea-runner`
+    (`localhost/sophon-act-runner`, `cap_drop: [ALL]`, no `podman.sock`) offline, keeps it stopped during
+    `standby_restore` drills until `sophon-activate` promotes the node, and registers it to the Gitea `ops`
+    organization so Stage-2 CI reconciles pure GitOps repositories (`ops/workloads`) via least-privilege
+    Keycloak and Arcane credentials ([nexus-and-gitops-plan.md](nexus-and-gitops-plan.md)).

@@ -1,0 +1,60 @@
+---
+- name: Configure Stage-2 Gitea Actions GitOps CI credentials
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/files/configure_gitops_ci.py"
+    stdin: "{{ arcane_gitops_ci_payload | to_json }}"
+  vars:
+    arcane_gitops_ci_payload:
+      domain_name: "{{ domain_name | lower | regex_replace('\\.$', '') }}"
+      verify_tls: false
+      ci_client_id: "{{ arcane_gitops_ci_client_id }}"
+      keycloak_url: "https://{{ keycloak_hostname | default('auth') }}.{{ domain_name | lower | regex_replace('\\.$', '') }}"
+      keycloak_realm: "{{ keycloak_realm }}"
+      keycloak_admin_user: "{{ keycloak_admin_user | default('admin') }}"
+      keycloak_admin_password: "{{ keycloak_admin_password }}"
+      gitea_url: "https://{{ gitea_hostname | default('git') }}.{{ domain_name | lower | regex_replace('\\.$', '') }}"
+      gitea_org: "{{ arcane_gitops_gitea_org }}"
+      gitea_repo: "{{ arcane_gitops_gitea_repo }}"
+      gitea_admin_user: "{{ gitea_admin_user | default('siteadmin') }}"
+      gitea_admin_password: "{{ gitea_admin_password }}"
+      arcane_url: "https://{{ arcane_fqdn }}"
+      arcane_admin_user: "{{ arcane_admin_user | default('admin') }}"
+      arcane_admin_password: "{{ arcane_admin_password }}"
+  delegate_to: localhost
+  register: arcane_gitops_ci_result
+  changed_when: (arcane_gitops_ci_result.stdout | from_json).changed | default(false)
+  no_log: true
+
+- name: Deploy socketless Gitea Actions CI runner stack
+  ansible.builtin.include_role:
+    name: compose_stack
+    apply:
+      no_log: true
+  vars:
+    compose_stack_name: "gitea-runner"
+    compose_stack_content: "{{ lookup('template', 'gitea-runner.yml.j2') }}"
+    compose_stack_image_tars: "{{ arcane_runner_image_tars }}"
+    compose_stack_env_vars:
+      - name: GITEA_RUNNER_REGISTRATION_TOKEN
+        value: "{{ (arcane_gitops_ci_result.stdout | from_json).runner_registration_token }}"
+  no_log: true
+
+- name: Wait for Gitea Actions CI runner health check
+  ansible.builtin.command:
+    argv:
+      - docker
+      - --host
+      - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+      - container
+      - inspect
+      - --format
+      - "{{ '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' }}"
+      - gitea-runner
+  register: gitea_runner_health
+  changed_when: false
+  until: gitea_runner_health.rc == 0 and (gitea_runner_health.stdout | trim) in ['healthy', 'unhealthy']
+  failed_when: gitea_runner_health.rc == 0 and (gitea_runner_health.stdout | trim) == 'unhealthy'
+  retries: 30
+  delay: 3

@@ -1,12 +1,22 @@
 ---
-kopia_fqdn: "kopia.{{ domain_name }}"
+kopia_domain_clean: "{{ domain_name | lower | regex_replace('[.]$', '') }}"
+kopia_fqdn: "kopia.{{ kopia_domain_clean }}"
 kopia_volumes_dir: "/var/home/sophon/.local/share/containers/storage/volumes"
+kopia_auth_image: "localhost/sophon:latest"
+kopia_auth_port: 8081
+kopia_auth_oidc_realm: "{{ keycloak_realm | default('sophon', true) }}"
+kopia_auth_oidc_client_id: "kopia"
+kopia_auth_admin_group: "arcane-admins"
+kopia_auth_script_host_path: "/var/lib/sophon/project/src/kopia_auth.py"
+kopia_status_script_host_path: "/var/lib/sophon/project/src/status_ui.py"
+kopia_auth_session_secret: "{{ ('sophon-kopia-session:' ~ kopia_domain_clean ~ ':' ~ kopia_server_password) | hash('sha256') }}"
 kopia_image_tars:
   - "{{ sophon_containers_dir }}/{{ kopia_image_tarname }}"
 kopia_environment:
   - {name: KOPIA_PASSWORD, value: "{{ kopia_password }}"}
   - {name: KOPIA_SERVER_USERNAME, value: "{{ kopia_server_username }}"}
   - {name: KOPIA_SERVER_PASSWORD, value: "{{ kopia_server_password }}"}
+  - {name: KOPIA_AUTH_SESSION_SECRET, value: "{{ kopia_auth_session_secret }}"}
   - {name: KOPIA_SFTP_HOST, value: "{{ kopia_sftp_host }}"}
   - {name: KOPIA_SFTP_PORT, value: "{{ kopia_sftp_port | string }}"}
   - {name: KOPIA_SFTP_USERNAME, value: "{{ kopia_sftp_username }}"}

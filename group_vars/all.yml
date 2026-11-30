@@ -83,6 +83,10 @@ arcane_image_tag: "v3.0.1"
 arcane_image: "{{ arcane_image_repo }}:{{ arcane_image_tag }}"
 arcane_admin_password: "{{ lookup('env', 'SOPHON_ARCANE_ADMIN_PASSWORD') }}"
 arcane_encryption_key: "{{ lookup('env', 'SOPHON_ARCANE_ENCRYPTION_KEY') }}"
+
+act_runner_version: "0.6.1"
+act_runner_image: "localhost/sophon-act-runner:{{ act_runner_version }}"
+act_runner_image_tarname: "sophon-act-runner_{{ act_runner_version }}.tar"
 # Existing deployments must keep supplying the same database password.
 gitea_db_password: "{{ lookup('env', 'SOPHON_GITEA_DB_PASSWORD') | default(arcane_admin_password, true) }}"
 nexus_db_password: "{{ lookup('env', 'SOPHON_NEXUS_DB_PASSWORD') | default(arcane_admin_password, true) }}"
