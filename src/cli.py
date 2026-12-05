@@ -12,7 +12,7 @@ import tempfile
 import console
 
 ENV_KEY_RE = re.compile(r'^(?:SOPHON_[A-Z0-9_]*|CF_DNS_API_TOKEN)$')
-PENDING_DOTENV_JSON = '/tmp/sophon-build-dotenv.json'
+SAVED_SETTINGS_HEADER = '# --- Saved interactive settings ------------------------------------------------------------------------------'
 HYPERVISOR_COMMANDS = frozenset({
     'provision', 'provision-dev', 'dev', 'provision-backup', 'backup', 'destroy-vm', 'mount-secrets', 'verify-restore',
 })
@@ -97,9 +97,10 @@ def save_dotenv(
 
     extra = [(key, val) for key, val in remaining.items() if val != '']
     if extra:
-        if out_lines and out_lines[-1].strip() != '':
-            out_lines.append('')
-        out_lines.append('# --- Saved interactive settings ------------------------------------------------------------------------------')
+        if SAVED_SETTINGS_HEADER not in out_lines:
+            if out_lines and out_lines[-1].strip() != '':
+                out_lines.append('')
+            out_lines.append(SAVED_SETTINGS_HEADER)
         for key, val in extra:
             out_lines.append(f'{key}={format_dotenv_value(val)}')
 
@@ -210,12 +211,7 @@ def _build_isos_command(args: list[str]) -> list[str]:
         return ['ansible-playbook', '1-prepare.yml', *(['-e', 'prepare_force=true'] if force else []), *cleaned]
     if secrets_only:
         return ['python3', 'src/secrets_iso.py', *cleaned]
-    script = (
-        f'trap "rm -f {PENDING_DOTENV_JSON}" EXIT; '
-        f'python3 src/secrets_iso.py --defer-dotenv {PENDING_DOTENV_JSON} "$@" && '
-        f'ansible-playbook 1-prepare.yml{prep_extra} && '
-        f'python3 src/secrets_iso.py --apply-dotenv {PENDING_DOTENV_JSON}'
-    )
+    script = f'python3 src/secrets_iso.py "$@" && ansible-playbook 1-prepare.yml{prep_extra}'
     return ['sh', '-eu', '-c', script, 'build-isos', *cleaned]
 
 

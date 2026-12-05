@@ -476,6 +476,97 @@ class SecretsIsoTests(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
+    def test_interactive_build_asks_upfront_creates_dotenv_and_saves_after_each_question(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            state_dir = tmp_dir / 'state'
+            sophon_iso = tmp_dir / 'sophon-secrets.iso'
+            backup_iso = tmp_dir / 'sophon-sftp-secrets.iso'
+            dotenv_path = tmp_dir / '.env'
+
+            # Simulate answering up-front save=yes, password, static IP, CIDR, gateway, then cancelling on dev CIDR.
+            inputs = iter([
+                '',                  # Save configuration decisions to .env? [Y/n] -> Yes
+                '',                  # Use same password for service accounts? [Y/n] -> Yes
+                '',                  # Configure static IPv4? [Y/n] -> Yes
+                '10.0.60.101/24',    # InfraVM IPv4 CIDR
+                '10.0.60.1',         # InfraVM IPv4 gateway
+            ])
+            secrets_inputs = iter([
+                'InteractivePass!123',
+                'InteractivePass!123',
+            ])
+
+            def fake_input(_prompt=''):
+                try:
+                    return next(inputs)
+                except StopIteration:
+                    raise KeyboardInterrupt()
+
+            old_env = os.environ.copy()
+            try:
+                for key in list(os.environ):
+                    if key.startswith('SOPHON_') or key == 'CF_DNS_API_TOKEN':
+                        os.environ.pop(key, None)
+
+                with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+                     mock.patch('builtins.input', side_effect=fake_input), \
+                     mock.patch('console.read_secret', side_effect=lambda _prompt='': next(secrets_inputs)):
+                    rc = secrets_iso.main([
+                        '--state-dir', str(state_dir),
+                        '--output-iso', str(sophon_iso),
+                        '--backup-output-iso', str(backup_iso),
+                        '--dotenv-path', str(dotenv_path),
+                    ])
+                self.assertEqual(rc, 130)
+                self.assertTrue(dotenv_path.is_file())
+                self.assertEqual(stat.S_IMODE(dotenv_path.stat().st_mode), 0o600)
+                raw = dotenv_path.read_text(encoding='utf-8')
+                self.assertEqual(raw.count(secrets_iso.cli.SAVED_SETTINGS_HEADER), 1)
+                saved = secrets_iso.cli.load_dotenv(dotenv_path)
+                self.assertEqual(saved['SOPHON_SHARED_PASSWORD'], 'InteractivePass!123')
+                self.assertEqual(saved['SOPHON_NETWORK_MODE'], 'static')
+                self.assertEqual(saved['SOPHON_NETWORK_CIDR'], '10.0.60.101/24')
+                self.assertEqual(saved['SOPHON_NETWORK_GATEWAY'], '10.0.60.1')
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+    def test_interactive_build_upfront_no_does_not_create_dotenv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            state_dir = tmp_dir / 'state'
+            sophon_iso = tmp_dir / 'sophon-secrets.iso'
+            backup_iso = tmp_dir / 'sophon-sftp-secrets.iso'
+            dotenv_path = tmp_dir / '.env'
+
+            def fake_input(_prompt=''):
+                return 'n'
+
+            def cancel_secret(_prompt=''):
+                raise KeyboardInterrupt()
+
+            old_env = os.environ.copy()
+            try:
+                for key in list(os.environ):
+                    if key.startswith('SOPHON_') or key == 'CF_DNS_API_TOKEN':
+                        os.environ.pop(key, None)
+
+                with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+                     mock.patch('builtins.input', side_effect=fake_input), \
+                     mock.patch('console.read_secret', side_effect=cancel_secret):
+                    rc = secrets_iso.main([
+                        '--state-dir', str(state_dir),
+                        '--output-iso', str(sophon_iso),
+                        '--backup-output-iso', str(backup_iso),
+                        '--dotenv-path', str(dotenv_path),
+                    ])
+                self.assertEqual(rc, 130)
+                self.assertFalse(dotenv_path.exists())
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
 
 if __name__ == '__main__':
     unittest.main()

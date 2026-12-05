@@ -13,18 +13,8 @@ import cli
 
 class CommandTests(unittest.TestCase):
     def test_commands_map_to_the_step_entry_points(self):
-        expected_default = (
-            'trap "rm -f /tmp/sophon-build-dotenv.json" EXIT; '
-            'python3 src/secrets_iso.py --defer-dotenv /tmp/sophon-build-dotenv.json "$@" && '
-            'ansible-playbook 1-prepare.yml && '
-            'python3 src/secrets_iso.py --apply-dotenv /tmp/sophon-build-dotenv.json'
-        )
-        expected_force = (
-            'trap "rm -f /tmp/sophon-build-dotenv.json" EXIT; '
-            'python3 src/secrets_iso.py --defer-dotenv /tmp/sophon-build-dotenv.json "$@" && '
-            'ansible-playbook 1-prepare.yml -e prepare_force=true && '
-            'python3 src/secrets_iso.py --apply-dotenv /tmp/sophon-build-dotenv.json'
-        )
+        expected_default = 'python3 src/secrets_iso.py "$@" && ansible-playbook 1-prepare.yml'
+        expected_force = 'python3 src/secrets_iso.py "$@" && ansible-playbook 1-prepare.yml -e prepare_force=true'
         self.assertEqual(cli.COMMANDS['build-isos']([]),
                          ['sh', '-eu', '-c', expected_default, 'build-isos'])
         self.assertEqual(cli.COMMANDS['build-isos'](['--force']),

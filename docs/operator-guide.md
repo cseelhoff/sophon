@@ -27,7 +27,7 @@ Sophon runs on one **Fedora CoreOS** virtual machine (**InfraVM**) alongside an 
 
 ### 2.1 Pre-configure `.env` (Optional)
 
-Pre-populating `.env` is **optional**—you can skip directly to [Section 2.2](#22-build-isos) and run `sh sophon-build-isos.sh`, which interactively prompts for any unset values and offers at the end to save your decisions to `.env` with `chmod 0600` permissions (`[Y/n]`, default **Yes**).
+Pre-populating `.env` is **optional**—you can skip directly to [Section 2.2](#22-build-isos) and run `sh sophon-build-isos.sh` (or `.\sophon-build-isos.ps1`), which starts by offering to save your answers to `.env` with `chmod 0600` permissions (`[Y/n]`, default **Yes**), creates `.env` from `.env.example` if it does not exist yet, and saves each answer immediately as you go.
 
 If you prefer to fill in settings ahead of time (or set optional hypervisor overrides before running `sh sophon-provision.sh`), copy `.env.example` to `.env`:
 
@@ -56,7 +56,7 @@ sh sophon-build-isos.sh           # PowerShell: .\sophon-build-isos.ps1
 <details>
 <summary>Notes: What <code>sophon-build-isos.sh</code> generates, <code>.env</code> persistence, &amp; handling secrets ISOs</summary>
 
-`sophon-build-isos.sh` prompts for any required values omitted from `.env`, writes your private mode-`0600` unattended secrets ISOs (`artifacts/secrets/sophon-secrets.iso`, plus `sophon-sftp-secrets.iso` with pre-paired read-write `sophon-backup` and read-only `sophon-restore` SSH keys whenever a paired Backup VM is selected or `SOPHON_BACKUP_NETWORK_CIDR` is set), builds the offline OS and app ISOs (`sophon-coreos.iso`, `sophon-apps.iso`, and `sophon-sftp-server.iso`), and prompts at the end (`[Y/n]`, default **Yes**) to persist your decisions to a mode-`0600` `.env` file for future runs.
+`sophon-build-isos.sh` (and `.\sophon-build-isos.ps1`) starts by asking (`[Y/n]`, default **Yes**) whether to save your answers to a mode-`0600` `.env` file (creating it from `.env.example` if it does not exist yet), saves each prompted value to `.env` immediately after you answer it, writes your private mode-`0600` unattended secrets ISOs (`artifacts/secrets/sophon-secrets.iso`, plus `sophon-sftp-secrets.iso` with pre-paired read-write `sophon-backup` and read-only `sophon-restore` SSH keys whenever a paired Backup VM is selected or `SOPHON_BACKUP_NETWORK_CIDR` is set), and then builds the offline OS and app ISOs (`sophon-coreos.iso`, `sophon-apps.iso`, and `sophon-sftp-server.iso`).
 
 Treat `.env` and `artifacts/secrets/*.iso` like passwords; delete `artifacts/secrets/*.iso` once your VMs are provisioned (or keep them solely on an encrypted admin workstation if running scheduled restore drills).
 
