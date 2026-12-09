@@ -1,0 +1,80 @@
+---
+- name: Find the assistant client
+  ansible.builtin.uri:
+    url: "{{ _kc_base }}/admin/realms/{{ keycloak_realm }}/clients?clientId=sophon-cloudflare-assistant"
+    headers: "{{ _kc_headers }}"
+    validate_certs: false
+  register: _kc_assistant
+  changed_when: false
+
+- name: Reconcile the assistant client
+  vars:
+    _kc_client: "{{ _kc_assistant.json | first | default({}) }}"
+  ansible.builtin.uri:
+    url: "{{ _kc_base }}/admin/realms/{{ keycloak_realm }}/clients{{ '/' ~ _kc_client.id if _kc_client else '' }}"
+    method: "{{ 'PUT' if _kc_client else 'POST' }}"
+    headers: "{{ _kc_headers }}"
+    validate_certs: false
+    status_code: [201, 204]
+    body_format: json
+    body:
+      clientId: sophon-cloudflare-assistant
+      name: Sophon Cloudflare Network Access
+      protocol: openid-connect
+      enabled: true
+      publicClient: false
+      secret: "{{ cf_assistant_oidc_secret }}"
+      standardFlowEnabled: true
+      implicitFlowEnabled: false
+      directAccessGrantsEnabled: false
+      serviceAccountsEnabled: true
+      fullScopeAllowed: true
+      redirectUris:
+        - "https://connect.{{ keycloak_domain | lower | regex_replace('\\.$', '') }}/oauth2/callback"
+      attributes:
+        pkce.code.challenge.method: S256
+  no_log: true
+
+- name: Find Keycloak clients for the assistant's read-only role
+  ansible.builtin.uri:
+    url: "{{ _kc_base }}/admin/realms/{{ keycloak_realm }}/clients?clientId={{ item }}"
+    headers: "{{ _kc_headers }}"
+    validate_certs: false
+  loop: [sophon-cloudflare-assistant, realm-management]
+  register: _kc_assistant_clients
+  changed_when: false
+
+- name: Grant read-only access to the realm user directory
+  vars:
+    _kc_admin: "{{ _kc_base }}/admin/realms/{{ keycloak_realm }}"
+    _kc_reader_id: "{{ _kc_assistant_clients.results[0].json[0].id }}"
+    _kc_management_id: "{{ _kc_assistant_clients.results[1].json[0].id }}"
+  block:
+    - name: Read the assistant service account
+      ansible.builtin.uri:
+        url: "{{ _kc_admin }}/clients/{{ _kc_reader_id }}/service-account-user"
+        headers: "{{ _kc_headers }}"
+        validate_certs: false
+      register: _kc_reader
+      changed_when: false
+
+    - name: Read the view-users role
+      ansible.builtin.uri:
+        url: "{{ _kc_admin }}/clients/{{ _kc_management_id }}/roles/view-users"
+        headers: "{{ _kc_headers }}"
+        validate_certs: false
+      register: _kc_view_users
+      changed_when: false
+
+    - name: Attach view-users to the assistant service account
+      ansible.builtin.uri:
+        url: "{{ _kc_admin }}/users/{{ _kc_reader.json.id }}/role-mappings/clients/{{ _kc_management_id }}"
+        method: POST
+        headers: "{{ _kc_headers }}"
+        validate_certs: false
+        status_code: 204
+        body_format: json
+        body:
+          - id: "{{ _kc_view_users.json.id }}"
+            name: view-users
+      changed_when: false

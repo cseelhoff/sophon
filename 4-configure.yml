@@ -72,7 +72,8 @@
     - name: Deploy Traefik
       ansible.builtin.include_role:
         name: traefik
-    - name: Connect the Cloudflare tunnel
+    - name: Reconcile the connector without enrollment before changing application authentication
+      when: not (cf_assistant_enabled | bool) or not (cf_tunnel_enabled | bool) or (prepare_restore | bool)
       ansible.builtin.include_role:
         name: cloudflared
     - name: Deploy OpenLDAP
@@ -93,6 +94,10 @@
     - name: Deploy Appliance Status and Cutover UI
       ansible.builtin.include_role:
         name: status
+    - name: Connect the Cloudflare tunnel
+      when: cf_assistant_enabled | bool and cf_tunnel_enabled | bool and not (prepare_restore | bool)
+      ansible.builtin.include_role:
+        name: cloudflared
     - name: Deploy Kopia after source volumes exist
       ansible.builtin.include_role:
         name: kopia

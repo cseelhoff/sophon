@@ -1,4 +1,5 @@
 services:
+{% if not cf_assistant_restore_only %}
   cloudflared:
     image: docker.io/cloudflare/cloudflared:{{ cloudflared_image_tag }}
     pull_policy: never
@@ -7,10 +8,68 @@ services:
     security_opt:
       - label=disable
     networks:
+{% if cf_assistant_active %}
+      proxy: {}
+      enrollment:
+        aliases: [sophon-tunnel-peer]
+{% else %}
       - proxy
+{% endif %}
     environment:
       - TUNNEL_TOKEN={{ cloudflared_token }}
     command: tunnel --no-autoupdate run
+{% endif %}
+{% if cf_assistant_active or cf_assistant_restore_only %}
+  cloudflare-assistant:
+    image: localhost/sophon:latest
+    pull_policy: never
+    container_name: sophon-cloudflare-assistant
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [label=disable, no-new-privileges]
+    volumes:
+      - grants:/data
+{% if not cf_assistant_restore_only %}
+      - /var/lib/sophon/project/src/cloudflare_assistant.py:/app/cloudflare_assistant.py:ro
+      - /var/lib/sophon/project/src/status_ui.py:/app/status_ui.py:ro
+{% endif %}
+    labels:
+      sophon.backup.enable: "true"
+      sophon.backup.group: cloudflare-assistant
+      sophon.backup.paths: "/data/grants.json?optional=true"
+{% if cf_assistant_restore_only %}
+    network_mode: none
+    entrypoint: ["/bin/false"]
+{% else %}
+      homepage.group: Platform & Infrastructure
+      homepage.name: Sophon Network Access
+      homepage.href: "https://connect.{{ cf_assistant_domain }}"
+      homepage.description: Authorize my current public IP
+    restart: always
+    entrypoint: ["python3", "/app/cloudflare_assistant.py"]
+    environment:
+      DOMAIN: {{ cf_assistant_domain | to_json }}
+      KEYCLOAK_REALM: {{ keycloak_realm | to_json }}
+      CF_ACCOUNT_ID: {{ coredns_cf_account_id | to_json }}
+      CF_ACCESS_TOKEN: "${CF_ACCESS_TOKEN:?required}"
+      CF_SEAT_TOKEN: "${CF_SEAT_TOKEN:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:?required}"
+      COOKIE_KEY: "${COOKIE_KEY:?required}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    extra_hosts:
+      - "auth.{{ cf_assistant_domain }}:{{ infravm_ip }}"
+    networks:
+      - enrollment
+{% endif %}
+volumes:
+  grants:
+    name: sophon_cloudflare_grants
+{% endif %}
+{% if not cf_assistant_restore_only %}
 networks:
   proxy:
     external: true
+{% if cf_assistant_active %}
+  enrollment: {}
+{% endif %}
+{% endif %}

@@ -1,8 +1,70 @@
 ---
-# CoreDNS publishes the DNS records and ingress routes of an existing tunnel but
-# does not connect to it. Without a connector Cloudflare answers error 1033, so
-# run one next to Traefik. Skipped when no tunnel was found (no token or no
-# egress): coredns/tasks/main.yml leaves coredns_cf_tunnel_id empty then.
+- name: Validate opt-in enrollment settings
+  when: cf_assistant_active | bool
+  ansible.builtin.assert:
+    that:
+      - cf_assistant_secret is match('^[a-f0-9]{64}\Z')
+      - cf_assistant_token | trim | length > 0
+      - cf_access_enabled | bool
+      - not (nexus_anonymous_enabled | bool)
+    fail_msg: "Enrollment requires Access protection, a scoped API token, a 64-digit lowercase hex signing key and non-anonymous Nexus."
+
+- name: Retire managed policies before disabling the active assistant
+  when:
+    - not (cf_assistant_active | bool)
+    - not (prepare_restore | bool)
+  block:
+    - name: Check whether this VM configured the tunnel stack
+      ansible.builtin.stat:
+        path: "{{ compose_stacks_dir | default('/var/lib/sophon/stacks') }}/cloudflared/compose.yaml"
+      register: _cf_assistant_stack
+
+    - name: Find the previous assistant, if any
+      when: _cf_assistant_stack.stat.exists
+      ansible.builtin.command:
+        argv:
+          - docker
+          - --host
+          - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+          - container
+          - inspect
+          - sophon-cloudflare-assistant
+      register: _cf_assistant_previous
+      changed_when: false
+      failed_when: >-
+        _cf_assistant_previous.rc != 0 and
+        not ((_cf_assistant_previous.stderr | default('') | lower) is search('no such container|not found|no such object'))
+      no_log: true
+
+    - name: Stop the sole policy writer and clean up its managed policies
+      when: _cf_assistant_previous.rc | default(1) == 0
+      vars:
+        _prior: "{{ (_cf_assistant_previous.stdout | from_json)[0] }}"
+      block:
+        - name: Require Sophon ownership of the previous container
+          ansible.builtin.assert:
+            that: _prior.Config.Labels['com.docker.compose.project'] == 'cloudflared'
+        - name: Stop the enrollment container
+          ansible.builtin.command:
+            argv: [docker, --host, "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}", stop, sophon-cloudflare-assistant]
+          when: _prior.State.Running
+
+        - name: Remove previously applied IP and email policies
+          ansible.builtin.command:
+            argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/src/cloudflare_assistant.py", retire]
+          vars:
+            _settings: "{{ dict((_prior.Config.Env | default([], true)) | map('split', '=', 1)) }}"
+          environment:
+            DOMAIN: "{{ _settings.DOMAIN }}"
+            CF_ACCOUNT_ID: "{{ _settings.CF_ACCOUNT_ID }}"
+            CF_ACCESS_TOKEN: "{{ cf_assistant_token or _settings.CF_ACCESS_TOKEN }}"
+          when: "'CF_ACCESS_TOKEN' in _settings"
+          no_log: true
+      rescue:
+        - name: Report incomplete retirement
+          ansible.builtin.fail:
+            msg: "Assistant retirement failed. Its Cloudflare grants may still be active. Check Access API access and retry Configure before removing the container."
+
 - name: Disconnect and remove any existing Cloudflare tunnel connector when tunnel publishing is disabled
   when: not (coredns_cf_tunnel_enabled | default(cf_tunnel_enabled | default(true)) | bool)
   block:
@@ -11,10 +73,10 @@
         path: "{{ compose_stacks_root | default('/var/lib/sophon/stacks') }}/cloudflared"
       register: _cloudflared_stack
 
-    - name: Remove cloudflared container and persisted connector token
+    - name: Remove tunnel services and persisted connector token, retaining the grant volume
       when: _cloudflared_stack.stat.exists
       block:
-        - name: Remove cloudflared container if present
+        - name: Remove tunnel service containers if present
           ansible.builtin.command:
             argv:
               - docker
@@ -22,7 +84,8 @@
               - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
               - rm
               - -f
-              - cloudflared
+              - "{{ item }}"
+          loop: [cloudflared, sophon-cloudflare-assistant]
           register: _cloudflared_rm
           failed_when: >-
             _cloudflared_rm.rc != 0 and
@@ -33,6 +96,16 @@
           ansible.builtin.file:
             path: "{{ compose_stacks_root | default('/var/lib/sophon/stacks') }}/cloudflared"
             state: absent
+
+- name: Prepare the stopped grant data target on standby
+  when: cf_assistant_restore_only | bool
+  ansible.builtin.include_role:
+    name: compose_stack
+  vars:
+    compose_stack_name: cloudflared
+    compose_stack_content: "{{ lookup('template', 'docker-compose.yml.j2') }}"
+    compose_stack_image_tars: []
+    compose_stack_no_start: true
 
 - name: Connect the Cloudflare tunnel
   when:
@@ -59,3 +132,31 @@
         compose_stack_name: "cloudflared"
         compose_stack_content: "{{ lookup('template', 'docker-compose.yml.j2') }}"
         compose_stack_image_tars: "{{ cloudflared_image_tars }}"
+        compose_stack_env_vars: >-
+          {{ [
+              {'name': 'CF_ACCESS_TOKEN', 'value': cf_assistant_token},
+              {'name': 'CF_SEAT_TOKEN', 'value': cf_assistant_seat_token},
+              {'name': 'OIDC_CLIENT_SECRET', 'value': cf_assistant_oidc_secret},
+              {'name': 'COOKIE_KEY', 'value': cf_assistant_secret}
+             ] if cf_assistant_active else [] }}
+
+    - name: Configure the dedicated Cloudflare enrollment hostname
+      when: cf_assistant_active | bool
+      block:
+        - name: Provision just the enrollment route, DNS, and Access exception
+          ansible.builtin.command:
+            argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/src/cloudflare_assistant.py", provision]
+          environment:
+            DOMAIN: "{{ cf_assistant_domain }}"
+            CF_ACCOUNT_ID: "{{ coredns_cf_account_id }}"
+            CF_ZONE_ID: "{{ coredns_cf_zone_id }}"
+            CF_TUNNEL_ID: "{{ coredns_cf_tunnel_id }}"
+            CF_DEPLOY_TOKEN: "{{ coredns_cf_token }}"
+            CF_ACCESS_TOKEN: "{{ cf_assistant_token }}"
+          register: _cf_assistant_provision
+          changed_when: _cf_assistant_provision.stdout == 'changed'
+          no_log: true
+      rescue:
+        - name: Report that the tunnel started but enrollment could not be published
+          ansible.builtin.fail:
+            msg: "Cloudflared was deployed, but connect.{{ cf_assistant_domain }} could not be provisioned. Check the wildcard Access app, API token permissions, and conflicting DNS or tunnel routes."

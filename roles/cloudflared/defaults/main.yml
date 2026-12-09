@@ -1,4 +1,7 @@
 ---
 cloudflared_image_tag: "2026.10.6"
+cf_assistant_domain: "{{ domain_name | lower | regex_replace('\\.$', '') }}"
+cf_assistant_active: "{{ (cf_assistant_enabled | bool) and (coredns_cf_tunnel_enabled | default(cf_tunnel_enabled) | bool) and not (prepare_restore | bool) }}"
+cf_assistant_restore_only: "{{ (cf_assistant_enabled | bool) and (prepare_restore | bool) }}"
 cloudflared_image_tars:
   - "{{ sophon_containers_dir }}/cloudflare-cloudflared_{{ cloudflared_image_tag }}.tar"

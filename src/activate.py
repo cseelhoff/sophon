@@ -120,6 +120,12 @@ def main(argv=None) -> int:
         values['SOPHON_CF_ACCESS_ENABLED'] = 'true' if standby.get('desired_cf_access_enabled', True) else 'false'
     if ('SOPHON_CF_ACCESS_EMAILS' not in values or not str(values['SOPHON_CF_ACCESS_EMAILS']).strip()) and standby.get('desired_cf_access_emails'):
         values['SOPHON_CF_ACCESS_EMAILS'] = str(standby['desired_cf_access_emails']).strip()
+    assistant = standby.get('desired_cf_assistant', {})
+    for name in deployment.CF_ASSISTANT_FIELDS:
+        if assistant.get(name):
+            values.setdefault(name, assistant[name])
+    values.setdefault('SOPHON_KEYCLOAK_REALM', standby.get('desired_keycloak_realm', 'sophon'))
+    values.setdefault('SOPHON_NEXUS_ANONYMOUS_ENABLED', standby.get('desired_nexus_anonymous_enabled', 'true'))
     values['SOPHON_ACME_EMAIL'] = values.get('SOPHON_ACME_EMAIL') or standby.get('desired_acme_email', 'admin@example.com')
     values['SOPHON_KOPIA_BACKUPS_ENABLED'] = 'true'
     values['SOPHON_KOPIA_SNAPSHOT_INTERVAL'] = values.get('SOPHON_KOPIA_SNAPSHOT_INTERVAL') or standby.get('desired_snapshot_interval', '6h')

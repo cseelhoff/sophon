@@ -34,6 +34,7 @@
     _kc_headers:
       Authorization: "Bearer {{ _kc_token.json.access_token }}"
       Content-Type: "application/json"
+  no_log: true
 
 - name: Check if realm exists
   ansible.builtin.uri:
@@ -474,8 +475,12 @@
   changed_when: false
 
 # =========================================================================
-# sophon-status OIDC client (PKCE S256 appliance status & DR cutover UI)
+# Cloudflare enrollment and sophon-status OIDC clients
 # =========================================================================
+- name: Configure the Cloudflare enrollment client
+  ansible.builtin.include_tasks: cloudflare_assistant.yml
+  when: cf_assistant_enabled | bool
+
 - name: Lookup sophon-status client
   ansible.builtin.uri:
     url: "{{ _kc_base }}/admin/realms/{{ keycloak_realm }}/clients?clientId=sophon-status"

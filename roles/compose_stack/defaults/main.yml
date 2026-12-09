@@ -1,5 +1,6 @@
 ---
 compose_stacks_dir: "/var/lib/sophon/stacks"
+compose_stack_no_start: false
 compose_engine_host: "unix:///var/run/docker.sock"
 compose_stack_name: ""
 compose_stack_content: ""

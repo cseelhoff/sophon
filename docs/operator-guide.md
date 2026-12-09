@@ -228,6 +228,31 @@ When recovering from an actual production outage:
 
 ---
 
+### Optional: Agentless Cloudflare network enrollment
+
+The Cloudflare assistant is a separate, optional service in the `cloudflared` Compose stack. It does not require n8n or an installed client, and the tunnel connector does not depend on it.
+
+1. Keep Keycloak self-registration on if needed. Configure Keycloak SMTP and enable **Verify email** in the realm, or have an operator verify eligible users. The assistant uses only enabled accounts with verified email addresses. LAN users can still register directly via split DNS.
+2. Verify that Cloudflare has a self-hosted Access app for `*.<domain>` (optionally also `<domain>`) with One-Time PIN enabled. Existing email and domain rules are retained. The assistant manages two dedicated application policies; don't attach extra rules to them. Exact-host Access apps such as the Keycloak exception remain independent. Put dashboards or other endpoints that lack application authentication behind separate admin-only Access apps or keep them LAN-only before enabling wildcard enrollment.
+3. Configure the following on the Secrets disk or in the environment passed to `sophon-deploy`. Rebuild the Apps bundle to include the new service on existing installations.
+
+   | Setting | Value |
+   |---|---|
+   | `SOPHON_NEXUS_ANONYMOUS_ENABLED` | `false`. Verify Git, package, and registry access require native authentication before opting in. |
+   | `SOPHON_CF_ASSISTANT_ENABLED` | `true` to install the assistant when the tunnel is enabled. |
+   | `SOPHON_CF_ASSISTANT_TOKEN` | Separate account-scoped Cloudflare API token with **Access: Apps and Policies Write**. |
+   | `SOPHON_CF_ASSISTANT_SECRET` | `openssl rand -hex 32`. Retain the same key for disaster recovery; it also derives the scoped Keycloak client secret. |
+   | `SOPHON_CF_ASSISTANT_SEAT_TOKEN` | Optional, separate account-scoped API token with **Access: Users Write**. Only use this in a Cloudflare Zero Trust account dedicated to Sophon: seat changes are account-wide. |
+
+4. Link your homepage button to `https://connect.<domain>` (the container also publishes Homepage discovery labels). This hostname must resolve through Cloudflare even on the LAN, not to the Traefik LAN address. Leave WAF protections enabled. Do not have a Worker or header rewrite handle this hostname. Configure provisions the DNS record, the dedicated tunnel route, and a Cloudflare Access exception for the enrollment portal, which uses its own Keycloak sign-in.
+5. From a different network, sign in with a verified test account. Confirm that the displayed IP matches the network you intend to enroll. Enroll, check the wildcard app policy in Cloudflare, exercise a native client with and without application credentials, then revoke the grant and verify that the IP bypass is gone.
+
+An enrollment allows an exact public IP for **365 days**. Renewal replaces the user's prior grant. Anyone who shares or later receives that IP bypasses the wildcard Access gate; the grant doesn't take the place of application authentication. The assistant syncs eligible emails and removes expired grants approximately every five minutes. Cleanup depends on the worker and Cloudflare API being available; monitor `podman logs sophon-cloudflare-assistant` and remove stale grants in Cloudflare if outages prevent reconciliation.
+
+With the optional seat token, the assistant checks hourly and releases Access-only seats for current verified users whose last successful login was at least an hour ago and who have no active devices or Gateway seat. Cloudflare may still refuse the 51st seat before a sweep. Seat release is not session revocation.
+
+Kopia includes the grant records in the `cloudflare-assistant` backup group. Enable the assistant in both production and restore-drill configuration for the stopped, networkless restore target to exist on standby. The service doesn't update Cloudflare until promotion. Review restored grants before promotion; the snapshot may predate a revocation. If the restored Keycloak database predates the assistant's client, rerun Configure on the promoted VM to reconcile it. To disable on a live VM, rerun Configure with the assistant disabled **before** removing its API credentials. This clears its managed wildcard policies and retains the grant volume; the dedicated portal DNS and tunnel route can be removed separately.
+
 ## 7. Monthly Certificate Renewal
 
 Sophon uses a single Let's Encrypt ECDSA P-256 wildcard certificate (`<domain>` and `*.<domain>`, valid for **90 days**) stored in Traefik's `acme.json` and shared automatically with LDAPS and Nexus registry trust.

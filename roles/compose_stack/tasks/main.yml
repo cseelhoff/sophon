@@ -63,22 +63,12 @@
 
 - name: Reconcile Compose stack with orphan cleanup and offline images only
   ansible.builtin.command:
-    argv:
-      - docker
-      - --host
-      - "{{ compose_engine_host }}"
-      - compose
-      - --project-name
-      - "{{ compose_stack_name }}"
-      - --project-directory
-      - "{{ compose_stacks_dir }}/{{ compose_stack_name }}"
-      - -f
-      - "{{ compose_stacks_dir }}/{{ compose_stack_name }}/compose.yaml"
-      - up
-      - -d
-      - --remove-orphans
-      - --pull
-      - never
+    argv: >-
+      {{ ['docker', '--host', compose_engine_host, 'compose', '--project-name', compose_stack_name,
+          '--project-directory', compose_stacks_dir ~ '/' ~ compose_stack_name,
+          '-f', compose_stacks_dir ~ '/' ~ compose_stack_name ~ '/compose.yaml',
+          'up', '--remove-orphans', '--pull', 'never']
+          + (['--no-start'] if compose_stack_no_start else ['-d']) }}
   register: compose_stack_up
   changed_when: >-
     ('Creating' in (compose_stack_up.stderr | default(''))) or

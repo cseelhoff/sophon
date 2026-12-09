@@ -286,7 +286,8 @@ def test_cloudflared_connects_only_when_a_tunnel_was_found():
         result, _ = run_fixture(directory, [{
             'ansible.builtin.template': {
                 'src': str(ROOT / 'roles/cloudflared/templates/docker-compose.yml.j2'), 'dest': str(compose)},
-            'vars': dict(defaults, cloudflared_token='CONNECTOR_TOKEN'),
+            'vars': dict(defaults, cloudflared_token='CONNECTOR_TOKEN',
+                         cf_assistant_active=False, cf_assistant_restore_only=False),
         }])
         assert result.returncode == 0, result.stdout + result.stderr
         service = yaml.safe_load(compose.read_text())['services']['cloudflared']
@@ -298,7 +299,9 @@ def test_cloudflared_connects_only_when_a_tunnel_was_found():
         # No tunnel (no token or no egress): the role must not touch the network or engine.
         result, _ = run_fixture(directory, [{
             'ansible.builtin.include_tasks': str(ROOT / 'roles/cloudflared/tasks/main.yml'),
-            'vars': {'coredns_cf_tunnel_id': '', 'coredns_cf_account_id': '', 'coredns_cf_token': 'unused'},
+            'vars': {'coredns_cf_tunnel_id': '', 'coredns_cf_account_id': '', 'coredns_cf_token': 'unused',
+                     'cf_assistant_active': False, 'cf_assistant_restore_only': False, 'prepare_restore': False,
+                     'compose_stacks_dir': str(directory / 'stacks')},
         }])
         assert result.returncode == 0, result.stdout + result.stderr
         assert 'changed=0' in result.stdout and 'failed=0' in result.stdout and 'skipped=' in result.stdout
