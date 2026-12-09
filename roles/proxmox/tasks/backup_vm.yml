@@ -3,7 +3,7 @@
 
 - name: Find guests that already use the Backup VM name
   ansible.builtin.set_fact:
-    backup_named_guests: "{{ proxmox_vms.json.data | selectattr('name', 'eq', backup_vm_name) | list }}"
+    backup_named_guests: "{{ proxmox_vms.json.data | selectattr('name', 'defined') | selectattr('name', 'eq', backup_vm_name) | list }}"
 
 - name: Reject ambiguous Backup VM names
   ansible.builtin.assert:

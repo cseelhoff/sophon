@@ -655,21 +655,48 @@ def main(argv=None) -> int:
     with_backup = False if (explicit_without_backup and not options.with_backup) else (explicit_with_backup or has_backup_cidr)
     readonly_sftp = options.readonly_sftp or env.get('SOPHON_SECRETS_READONLY_SFTP', '').strip().lower() in ('1', 'true', 'yes')
     prompted = False
+    save_live = False
+    dotenv_asked = False
     used_shared_service_password = False
+    dotenv_template = (ROOT / '.env.example') if (ROOT / '.env.example').is_file() else None
+    try:
+        dotenv_label = '.env' if options.dotenv_path.resolve() == (ROOT / '.env').resolve() else str(options.dotenv_path)
+    except OSError:
+        dotenv_label = str(options.dotenv_path)
 
     def require_tty(missing_name: str) -> None:
         if not sys.stdin.isatty():
             parser.error(f'{missing_name} is unset; set it in .env or run from an interactive terminal.')
 
+    def begin_prompting() -> None:
+        nonlocal prompted, save_live, dotenv_asked
+        if not prompted:
+            prompted = True
+            print('== Sophon Unattended Secrets ISO Builder ==')
+        if dotenv_asked or options.run or options.defer_dotenv is not None or not sys.stdin.isatty():
+            return
+        dotenv_asked = True
+        if console.ask_yes_no(f'Save configuration decisions to {dotenv_label} (mode 0600) for future runs?', default=True):
+            save_live = True
+            if not options.dotenv_path.exists():
+                cli.save_dotenv({}, path=options.dotenv_path, template_path=dotenv_template)
+                print(f'Created {dotenv_label} from .env.example (mode 0600).')
+
+    def persist(updates: dict[str, str]) -> None:
+        if save_live and updates:
+            cli.save_dotenv(updates, path=options.dotenv_path, template_path=dotenv_template)
+
     def need_field(name: str, label: str, kind: str, current: str, required: bool = True, fallback: str = '') -> str:
-        nonlocal prompted
         if current.strip():
             return current.strip()
         if not required and not sys.stdin.isatty():
             return fallback
         require_tty(name)
-        prompted = True
-        return console.prompt_field(name, label, kind, fallback, required)
+        begin_prompting()
+        value = console.prompt_field(name, label, kind, fallback, required)
+        if value:
+            persist({name: value})
+        return value
 
     try:
         shared_pw = env.get('SOPHON_SHARED_PASSWORD', '')
@@ -701,8 +728,7 @@ def main(argv=None) -> int:
         if not options.run:
             if not core_hash and not core_plain:
                 require_tty('SOPHON_SHARED_PASSWORD')
-                prompted = True
-                print('== Sophon Unattended Secrets ISO Builder ==')
+                begin_prompting()
                 while True:
                     pw = console.read_secret('Console password for InfraVM user `core` (12+ characters): ')
                     if len(pw) < 12:
@@ -715,16 +741,23 @@ def main(argv=None) -> int:
                 if not shared_pw and console.ask_yes_no('Use this same password for local Sophon service accounts?', default=True):
                     used_shared_service_password = True
                     _apply_shared_service_password(env, core_plain)
+                    persist({'SOPHON_SHARED_PASSWORD': core_plain})
+                else:
+                    persist({'SOPHON_CORE_PASSWORD': core_plain})
             if not net_mode:
                 require_tty('SOPHON_NETWORK_CIDR')
-                prompted = True
+                begin_prompting()
                 use_static = console.ask_yes_no('Configure a static IPv4 address for InfraVM (recommended)?', default=True)
                 net_mode = 'static' if use_static else 'dhcp'
+                if net_mode == 'static':
+                    persist({'SOPHON_NETWORK_MODE': 'static'})
+                else:
+                    persist({'SOPHON_NETWORK_MODE': 'dhcp', 'SOPHON_NETWORK_CIDR': '', 'SOPHON_NETWORK_GATEWAY': ''})
             if net_mode == 'static':
                 net_cidr = need_field('SOPHON_NETWORK_CIDR', 'InfraVM IPv4 CIDR (e.g. 10.0.60.101/24)', 'text', net_cidr, True)
                 net_gw = need_field('SOPHON_NETWORK_GATEWAY', 'InfraVM IPv4 gateway', 'ipv4', net_gw, True)
                 if not raw_net_cidr and not dev_cidr and sys.stdin.isatty():
-                    prompted = True
+                    begin_prompting()
                     dev_cidr = console.prompt_field(
                         'SOPHON_DEV_NETWORK_CIDR',
                         'Optional Dev / Restore-Drill IPv4 CIDR (e.g. 10.0.60.107/24, Enter to skip)',
@@ -732,17 +765,21 @@ def main(argv=None) -> int:
                         dev_cidr,
                         False,
                     )
+                    if dev_cidr:
+                        persist({'SOPHON_DEV_NETWORK_CIDR': dev_cidr})
             if not raw_net_dns and not raw_net_cidr and sys.stdin.isatty():
-                prompted = True
+                begin_prompting()
                 net_dns = console.prompt_field('SOPHON_VNET_DNS', 'Upstream DNS server IPv4', 'ipv4', net_dns, True)
+                persist({'SOPHON_VNET_DNS': net_dns})
             if not raw_infravm_disk_gb and not raw_net_cidr and sys.stdin.isatty():
-                prompted = True
+                begin_prompting()
                 infravm_disk_gb = _prompt_disk_gb(
                     'SOPHON_INFRAVM_DISK_GB',
                     'InfraVM thin virtual disk size in GiB (min 40)',
                     infravm_disk_gb,
                     40,
                 )
+                persist({'SOPHON_INFRAVM_DISK_GB': infravm_disk_gb})
             env['SOPHON_DOMAIN'] = need_field('SOPHON_DOMAIN', 'Sophon domain', 'host', env.get('SOPHON_DOMAIN', ''), True)
             default_realm_display = env.get('SOPHON_KEYCLOAK_REALM', '').strip() or 'sophon'
             env['SOPHON_KEYCLOAK_REALM_DISPLAY_NAME'] = need_field(
@@ -756,8 +793,9 @@ def main(argv=None) -> int:
 
             if not with_backup and not explicit_without_backup and not env.get('SOPHON_KOPIA_SFTP_HOST', '').strip():
                 require_tty('SOPHON_BACKUP_NETWORK_CIDR or SOPHON_KOPIA_SFTP_HOST')
-                prompted = True
+                begin_prompting()
                 with_backup = console.ask_yes_no('Also generate a paired unattended secrets ISO for a Sophon SFTP Backup VM?', default=True)
+                persist({'SOPHON_WITH_BACKUP_SECRETS': 'true' if with_backup else 'false'})
 
             if with_backup:
                 bk_cidr = need_field('SOPHON_BACKUP_NETWORK_CIDR', 'Backup VM IPv4 CIDR (e.g. 10.0.60.100/24)',
@@ -769,14 +807,21 @@ def main(argv=None) -> int:
                         'SOPHON_BACKUP_NETWORK_GATEWAY', 'Backup VM IPv4 gateway', 'ipv4', '', True)
                 env['SOPHON_BACKUP_NETWORK_DNS'] = env.get('SOPHON_BACKUP_NETWORK_DNS', '').strip() or net_dns
                 env.setdefault('SOPHON_KOPIA_SFTP_HOST', bk_cidr.split('/')[0])
+                persist({
+                    'SOPHON_BACKUP_NETWORK_MODE': 'static',
+                    'SOPHON_BACKUP_NETWORK_GATEWAY': env['SOPHON_BACKUP_NETWORK_GATEWAY'],
+                    'SOPHON_BACKUP_NETWORK_DNS': env['SOPHON_BACKUP_NETWORK_DNS'],
+                    'SOPHON_KOPIA_SFTP_HOST': env['SOPHON_KOPIA_SFTP_HOST'],
+                })
                 if not raw_backup_disk_gb and not raw_bk_cidr and sys.stdin.isatty():
-                    prompted = True
+                    begin_prompting()
                     backup_disk_gb = _prompt_disk_gb(
                         'SOPHON_BACKUP_VM_DISK_GB',
                         'Backup VM thin virtual disk size in GiB (min 16)',
                         backup_disk_gb,
                         16,
                     )
+                    persist({'SOPHON_BACKUP_VM_DISK_GB': backup_disk_gb})
                 if not backup_admin_hash and not backup_admin_plain:
                     backup_admin_plain = core_plain
             else:
@@ -787,7 +832,7 @@ def main(argv=None) -> int:
             env.setdefault('SOPHON_KOPIA_SFTP_PATH', '/repository')
             if not env.get('SOPHON_KOPIA_PASSWORD'):
                 require_tty('SOPHON_KOPIA_PASSWORD')
-                prompted = True
+                begin_prompting()
                 while True:
                     kpw = console.read_secret('Kopia repository encryption password: ')
                     if not kpw.strip():
@@ -796,6 +841,7 @@ def main(argv=None) -> int:
                         print('Passwords do not match.')
                     else:
                         env['SOPHON_KOPIA_PASSWORD'] = kpw
+                        persist({'SOPHON_KOPIA_PASSWORD': kpw})
                         break
             fields = deployment.step_fields('configure')
             has_cf_token = bool(env.get('SOPHON_CF_TOKEN', '').strip())
@@ -808,11 +854,12 @@ def main(argv=None) -> int:
                 has_internet = False
             else:
                 require_tty('SOPHON_CF_TOKEN')
-                prompted = True
+                begin_prompting()
                 has_internet = console.ask_yes_no('Does InfraVM have outbound internet access?', default=not has_any_acme)
             if not has_internet:
                 env['SOPHON_CF_TOKEN'] = ''
                 env['SOPHON_CF_TUNNEL_ENABLED'] = 'false'
+                persist({'SOPHON_AIRGAPPED': 'true', 'SOPHON_CF_TOKEN': '', 'SOPHON_CF_TUNNEL_ENABLED': 'false'})
                 if not has_acme:
                     env['SOPHON_ACME_EMAIL'] = need_field(
                         'SOPHON_ACME_EMAIL', 'ACME email', 'email', env.get('SOPHON_ACME_EMAIL', ''), True, 'admin@example.com')
@@ -830,8 +877,9 @@ def main(argv=None) -> int:
             else:
                 if not env.get('SOPHON_CF_TOKEN'):
                     require_tty('SOPHON_CF_TOKEN')
-                    prompted = True
+                    begin_prompting()
                     env['SOPHON_CF_TOKEN'] = console.read_secret('Cloudflare API token (SOPHON_CF_TOKEN): ')
+                    persist({'SOPHON_AIRGAPPED': '', 'SOPHON_CF_TOKEN': env['SOPHON_CF_TOKEN'].strip()})
                 env['SOPHON_ACME_EMAIL'] = need_field(
                     'SOPHON_ACME_EMAIL', 'ACME email', 'email', env.get('SOPHON_ACME_EMAIL', ''), True, 'admin@example.com')
                 if options.renew_certs:
@@ -850,15 +898,17 @@ def main(argv=None) -> int:
                         env['SOPHON_CF_TUNNEL_ENABLED'] = 'true'
                     else:
                         require_tty('SOPHON_CF_TUNNEL_ENABLED')
-                        prompted = True
+                        begin_prompting()
                         tunnel_ok = console.ask_yes_no('Publish public Cloudflare tunnel & DNS records on Day 1?', default=True)
                         env['SOPHON_CF_TUNNEL_ENABLED'] = 'true' if tunnel_ok else 'false'
+                        persist({'SOPHON_CF_TUNNEL_ENABLED': env['SOPHON_CF_TUNNEL_ENABLED']})
 
             for name, (label, _grp, kind, default, required) in fields.items():
                 if kind == 'password' and required and not env.get(name) and name not in backup_destination_material():
                     require_tty(name)
-                    prompted = True
+                    begin_prompting()
                     env[name] = console.prompt_field(name, label, kind, default, True)
+                    persist({name: env[name]})
 
         if not core_hash:
             if not core_plain:
@@ -1047,7 +1097,10 @@ def main(argv=None) -> int:
                     options.defer_dotenv,
                     (json.dumps({'dotenv_path': str(options.dotenv_path), 'updates': dotenv_updates}) + '\n').encode('utf-8'),
                 )
-            else:
+            elif save_live:
+                persist(dotenv_updates)
+                print(f'Saved configuration to {dotenv_label} (mode 0600).')
+            elif not dotenv_asked:
                 _prompt_and_persist_dotenv(dotenv_updates, options.dotenv_path)
         elif options.defer_dotenv is not None:
             options.defer_dotenv.unlink(missing_ok=True)
