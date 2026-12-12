@@ -537,6 +537,65 @@ sudo() {{ if [[ $1 == sh ]]; then cat > {shlex.quote(str(keyfile))}; fi; }}
             self.assertNotIn("sshAuthorizedKeys", result.stdout)
             self.assertNotIn("setenforce", result.stdout)
 
+    def test_rendered_systemd_units_have_no_boot_ordering_cycle(self):
+        with fixture() as media:
+            bundle(media)
+            result = shell('render_ignition "$1"', media)
+            self.assert_success(result)
+            ignition = json.loads(result.stdout)
+
+        # Directed edges a -> b mean "a must start before b" (systemd Before/After).
+        edges: dict[str, set[str]] = {
+            "local-fs.target": {"sysinit.target"},
+            "sysinit.target": {"paths.target", "basic.target"},
+            "paths.target": {"basic.target"},
+            "basic.target": {"user-runtime-dir@1001.service", "systemd-user-sessions.service", "network-online.target"},
+            "user-runtime-dir@1001.service": {"user@1001.service"},
+        }
+        units = {u["name"]: u.get("contents", "") for u in ignition["systemd"]["units"]}
+        for name, contents in units.items():
+            default_deps = True
+            for raw in contents.splitlines():
+                line = raw.strip()
+                if line.startswith("DefaultDependencies="):
+                    default_deps = line.split("=", 1)[1].strip().lower() not in {"no", "false", "0"}
+                elif line.startswith("After="):
+                    for dep in line.split("=", 1)[1].split():
+                        edges.setdefault(dep, set()).add(name)
+                elif line.startswith("Before="):
+                    for dep in line.split("=", 1)[1].split():
+                        edges.setdefault(name, set()).add(dep)
+            if default_deps and name.endswith(".path"):
+                edges.setdefault("sysinit.target", set()).add(name)
+                edges.setdefault(name, set()).add("paths.target")
+            elif default_deps and name.endswith(".service"):
+                edges.setdefault("basic.target", set()).add(name)
+
+        state: dict[str, int] = {}
+        stack: list[str] = []
+
+        def find_cycle(node: str) -> list[str] | None:
+            state[node] = 1
+            stack.append(node)
+            for nxt in sorted(edges.get(node, ())):
+                if state.get(nxt) == 1:
+                    return stack[stack.index(nxt):] + [nxt]
+                if state.get(nxt, 0) == 0:
+                    cycle = find_cycle(nxt)
+                    if cycle:
+                        return cycle
+            stack.pop()
+            state[node] = 2
+            return None
+
+        for node in sorted(edges):
+            if state.get(node, 0) == 0:
+                cycle = find_cycle(node)
+                self.assertIsNone(cycle, f"systemd ordering cycle detected: {' -> '.join(cycle or ())}")
+
+        for svc in ("sophon-ip-probe.service", "sophon-web-activate.service", "sophon-web-refresh-certs.service"):
+            self.assertIn("sophon-host-bootstrap.service", units[svc])
+
     def test_automatic_mode_never_guesses_a_disk(self):
         source = INSTALL.read_text()
         self.assertIn("--auto) auto=1", source)

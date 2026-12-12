@@ -200,6 +200,147 @@ class CollectorTests(unittest.TestCase):
                 b"PGDMP-uncompressed-custom-stream",
             )
 
+    def test_raw_live_database_copy_is_refused_unless_knowingly_acknowledged(self):
+        def fixture(extra_labels):
+            root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            stacks = root / "volumes/app_stacks/_data"
+            (stacks / "data/mongodb/journal").mkdir(parents=True)
+            (stacks / "data/mongodb/WiredTiger").write_bytes(b"storage-engine")
+            (stacks / "data/mongodb/journal/WiredTigerLog.0000000001").write_bytes(b"j" * 400)
+            (stacks / "docker.env").write_bytes(b"APPSMITH_ENCRYPTION_SALT=keep-me")
+            app = participant(
+                1, "appsmith",
+                labels={"sophon.backup.enable": "true", "sophon.backup.group": "appsmith",
+                        "sophon.backup.volumes": "/appsmith-stacks", **extra_labels},
+                mounts=[{"Type": "volume", "Name": "app_stacks",
+                         "Destination": "/appsmith-stacks", "RW": True}],
+            )
+            return backup.prepare({"transport": MockPodmanTransport([app])}, {},
+                                  root / "stage", "fixture", volumes_root=root / "volumes")
+
+        # A whole-volume copy over a running WiredTiger directory is neither consistent
+        # nor restorable, so it fails its own group loudly rather than snapshotting.
+        manifest = fixture({})["manifest"]
+        self.assertEqual(manifest["groups"], [])
+        self.assertEqual(manifest["failures"][0]["group"], "appsmith")
+        self.assertIn("MongoDB", manifest["failures"][0]["error"])
+        self.assertIn("sophon.backup.dump", manifest["failures"][0]["error"])
+
+        # Excluding the data directory removes the payload and the objection alike;
+        # what remains is the kept file plus the stamped .kopiaignore.
+        manifest = fixture({"sophon.backup.exclude": "data/mongodb/"})["manifest"]
+        self.assertEqual(manifest["failures"], [])
+        self.assertEqual(manifest["groups"][0]["bytes"],
+                         len(b"APPSMITH_ENCRYPTION_SALT=keep-me") + len(b"data/mongodb/\n"))
+
+        # Explicit acknowledgement still allows a deliberate crash-consistent copy.
+        manifest = fixture({"sophon.backup.allow-raw-database": "true"})["manifest"]
+        self.assertEqual(manifest["failures"], [])
+        self.assertEqual(manifest["groups"][0]["bytes"], 414 + len(b"APPSMITH_ENCRYPTION_SALT=keep-me"))
+
+    def test_wildcard_excludes_are_pruned_from_staging_without_following_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            users = root / "volumes/ludus_data/_data/users"
+            for name in ("root", "CA"):
+                (users / name / ".ansible/roles").mkdir(parents=True)
+                (users / name / ".ansible/roles/galaxy").write_bytes(b"g" * 5000)
+                (users / name / "range.yml").write_bytes(b"r" * 60)
+            # Reachable only through a symlink, so pruning must not follow it out.
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "galaxy").write_bytes(b"s" * 99)
+            (users / "linked").symlink_to(outside, target_is_directory=True)
+
+            app = participant(
+                1, "ludus",
+                labels={"sophon.backup.enable": "true", "sophon.backup.group": "ludus",
+                        "sophon.backup.paths": "/opt/ludus/users",
+                        "sophon.backup.exclude": "*/.ansible/"},
+                mounts=[{"Type": "volume", "Name": "ludus_data",
+                         "Destination": "/opt/ludus", "RW": True}],
+            )
+            result = backup.prepare({"transport": MockPodmanTransport([app])}, {},
+                                    root / "stage", "fixture", volumes_root=root / "volumes")
+            manifest = result["manifest"]
+            self.assertEqual(manifest["failures"], [])
+            staged = Path(result["path"]) / "ludus/ludus/path-users"
+            for name in ("root", "CA"):
+                self.assertFalse((staged / name / ".ansible").exists())
+                self.assertTrue((staged / name / "range.yml").is_file())
+            # Excluded bytes leave the clone entirely, so the report is not inflated.
+            self.assertEqual(manifest["groups"][0]["bytes"],
+                             120 + len(b"*/.ansible/\n"))
+            self.assertTrue((outside / "galaxy").is_file())
+
+    def test_soft_deleted_blobs_are_dropped_while_live_raw_assets_survive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            blobs = root / "volumes/nexus_data/_data/blobs/hosted"
+            dated = blobs / "content/2026/12/11/09"
+            direct = blobs / "content/directpath/vault/case-01"
+            for place in (dated, direct):
+                place.mkdir(parents=True)
+            # Live docker layer in the dated layout.
+            (dated / "a1.bytes").write_bytes(b"L" * 900)
+            (dated / "a1.properties").write_text("@BlobStore.blob-name=layer\n@Bucket.repo-name=docker-hosted\n")
+            # Orphaned soft-deleted counterpart under the caller-named tree.
+            (direct / "a1.bytes").write_bytes(b"L" * 900)
+            (direct / "a1.properties").write_text("@BlobStore.blob-name=layer\ndeleted=true\ndeletedReason=Deleting\n")
+            # Live forensics evidence, same tree, must be kept.
+            (direct / "evidence.bytes").write_bytes(b"E" * 70)
+            (direct / "evidence.properties").write_text("@BlobStore.blob-name=vault/case-01\n@Bucket.repo-name=raw-vault\n")
+            # In-flight write, excluded by path.
+            (blobs / "tmp").mkdir()
+            (blobs / "tmp/partial.bytes").write_bytes(b"x" * 5000)
+
+            nexus = participant(
+                1, "nexus",
+                labels={"sophon.backup.enable": "true", "sophon.backup.group": "nexus",
+                        "sophon.backup.paths": "/nexus-data/blobs/hosted",
+                        "sophon.backup.exclude": "tmp/",
+                        "sophon.backup.prune-soft-deleted": "true"},
+                mounts=[{"Type": "volume", "Name": "nexus_data",
+                         "Destination": "/nexus-data", "RW": True}],
+            )
+            result = backup.prepare({"transport": MockPodmanTransport([nexus])}, {},
+                                    root / "stage", "fixture", volumes_root=root / "volumes")
+            manifest = result["manifest"]
+            self.assertEqual(manifest["failures"], [])
+            staged = Path(result["path"]) / "nexus/nexus/path-blobs-hosted"
+            self.assertFalse((staged / "content/directpath/vault/case-01/a1.bytes").exists())
+            self.assertFalse((staged / "content/directpath/vault/case-01/a1.properties").exists())
+            self.assertTrue((staged / "content/directpath/vault/case-01/evidence.bytes").is_file())
+            self.assertTrue((staged / "content/2026/12/11/09/a1.bytes").is_file())
+            self.assertFalse((staged / "tmp").exists())
+            self.assertEqual(manifest["groups"][0]["paths"][0]["pruned_soft_deleted"], 2)
+
+    def test_manifest_reports_bytes_per_path_dump_and_group(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = root / "volumes/app_data/_data"
+            data.mkdir(parents=True)
+            (data / "state.bin").write_bytes(b"s" * 100)
+            app = participant(
+                1, "web",
+                labels={"sophon.backup.enable": "true", "sophon.backup.group": "sized",
+                        "sophon.backup.volumes": "/data"},
+                mounts=[{"Type": "volume", "Name": "app_data", "Destination": "/data", "RW": True}],
+            )
+            db = participant(
+                2, "db",
+                labels={"sophon.backup.enable": "true", "sophon.backup.group": "sized",
+                        "sophon.backup.dump": "pg_dumpall", "sophon.backup.dump.name": "dump.sql"},
+            )
+            api = MockPodmanTransport([app, db], dump_stdout=b"SQL" * 10)
+            manifest = backup.prepare({"transport": api}, {}, root / "stage", "fixture",
+                                      volumes_root=root / "volumes")["manifest"]
+            group = manifest["groups"][0]
+            self.assertEqual([item["bytes"] for item in group["paths"]], [100])
+            self.assertEqual([item["bytes"] for item in group["dumps"]], [30])
+            self.assertEqual(group["bytes"], 130)
+            self.assertEqual(manifest["bytes"], 130)
+
     def test_missing_volume_fails_only_that_group(self):
         with tempfile.TemporaryDirectory() as temporary:
             bad = participant(

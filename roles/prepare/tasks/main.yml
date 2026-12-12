@@ -25,6 +25,16 @@
   loop_control:
     label: "{{ item.0 }}"
 
+# Pinned first-party releases; unlike the Core images above these come from the project's
+# own registry, so the build host needs resolution, trust and pull rights for it.
+- name: Pull and save missing Stage-2 workload images
+  ansible.builtin.command:
+    argv: [sh, -c, 'docker pull "$0" && docker save -o "$1" "$0"', "{{ item.0 }}", "{{ sophon_containers_dir }}/{{ item.1 }}"]
+    creates: "{{ omit if prepare_force | bool else sophon_containers_dir ~ '/' ~ item.1 }}"
+  loop: "{{ prepare_workload_images | zip(prepare_workload_image_tars) | list }}"
+  loop_control:
+    label: "{{ item.0 }}"
+
 - name: Build and save the CoreDNS image
   when: prepare_force | bool or not prepare_coredns_stat.stat.exists
   block:
@@ -120,9 +130,41 @@
     lookup('file', prepare_act_runner_tar ~ '.id') != prepare_act_runner_id.stdout | trim
   changed_when: true
 
+- name: Build the Gitea Actions container-builder runner image
+  ansible.builtin.command:
+    argv: [docker, build, -t, "{{ prepare_act_runner_builder_image }}", "{{ playbook_dir }}/roles/arcane/files/act-runner-builder"]
+  changed_when: false
+
+- name: Read the Gitea Actions container-builder runner image ID
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ prepare_act_runner_builder_image }}"]
+  register: prepare_act_runner_builder_id
+  changed_when: false
+
+- name: Inspect the saved Gitea Actions container-builder runner image
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ prepare_act_runner_builder_tar }}", "{{ prepare_act_runner_builder_tar }}.id"]
+  register: prepare_act_runner_builder_cache
+
+- name: Save the Gitea Actions container-builder runner archive when its source image changed
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - docker save -o "$0.tmp" "$1" && mv -- "$0.tmp" "$0" && printf %s "$2" > "$0.id"
+      - "{{ prepare_act_runner_builder_tar }}"
+      - "{{ prepare_act_runner_builder_image }}"
+      - "{{ prepare_act_runner_builder_id.stdout | trim }}"
+  when: >-
+    prepare_force | bool or not prepare_act_runner_builder_cache.results[0].stat.exists or
+    not prepare_act_runner_builder_cache.results[1].stat.exists or
+    lookup('file', prepare_act_runner_builder_tar ~ '.id') != prepare_act_runner_builder_id.stdout | trim
+  changed_when: true
+
 - name: Record the complete archive list
   ansible.builtin.copy:
-    content: "{{ (prepare_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename, prepare_act_runner_tar | basename]) | map('regex_replace', '^', 'artifacts/containers/') | list | to_nice_json }}\n"
+    content: "{{ (prepare_image_tars + prepare_workload_image_tars + [prepare_coredns_tar | basename, prepare_kopia_tar | basename, prepare_act_runner_tar | basename, prepare_act_runner_builder_tar | basename]) | map('regex_replace', '^', 'artifacts/containers/') | list | to_nice_json }}\n" 
     dest: "{{ prepare_manifest_path }}"
     mode: "0644"
 

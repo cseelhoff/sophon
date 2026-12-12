@@ -225,7 +225,7 @@ RequiredBy=local-fs.target
 '
     ip_probe_path_unit='[Unit]
 Description=Watch for Sophon target-IP occupancy probe requests
-After=var.mount sophon-host-bootstrap.service
+After=var.mount
 
 [Path]
 PathExists=/var/lib/sophon/control/probe.request
@@ -236,6 +236,7 @@ WantedBy=multi-user.target
 '
     ip_probe_service_unit='[Unit]
 Description=Run Sophon host target-IP occupancy probe
+After=var.mount sophon-host-bootstrap.service
 
 [Service]
 Type=oneshot
@@ -243,7 +244,7 @@ ExecStart=/usr/local/libexec/sophon-control-sync --probe
 '
     web_activate_path_unit='[Unit]
 Description=Watch for Sophon web-triggered production activation requests
-After=var.mount sophon-host-bootstrap.service
+After=var.mount
 
 [Path]
 PathExists=/var/lib/sophon/control/activate.request
@@ -254,7 +255,7 @@ WantedBy=multi-user.target
 '
     web_activate_service_unit='[Unit]
 Description=Promote Sophon standby appliance to active production
-After=network-online.target user@1001.service
+After=sophon-host-bootstrap.service network-online.target user@1001.service
 Wants=network-online.target
 Requires=user@1001.service
 
@@ -267,7 +268,7 @@ TimeoutStartSec=0
 '
     web_refresh_certs_path_unit='[Unit]
 Description=Watch for Sophon web-triggered certificate refresh requests
-After=var.mount sophon-host-bootstrap.service
+After=var.mount
 
 [Path]
 PathExists=/var/lib/sophon/control/refresh-certs.request
@@ -278,7 +279,7 @@ WantedBy=multi-user.target
 '
     web_refresh_certs_service_unit='[Unit]
 Description=Rotate Sophon wildcard TLS certificates from attached SOPHON_CERTS disk
-After=network-online.target user@1001.service
+After=sophon-host-bootstrap.service network-online.target user@1001.service
 Wants=network-online.target
 Requires=user@1001.service
 

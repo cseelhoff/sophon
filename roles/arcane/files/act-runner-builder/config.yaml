@@ -1,0 +1,25 @@
+log:
+  level: info
+
+runner:
+  file: /data/.runner
+  capacity: 1
+  timeout: 30m
+  insecure: false
+  fetch_timeout: 5s
+  fetch_interval: 2s
+  labels:
+    - "sophon-build:host"
+
+cache:
+  enabled: false
+
+container:
+  network: ""
+  privileged: false
+  options: ""
+  workdir_parent: /tmp/act
+  valid_volumes: []
+
+host:
+  workdir_parent: /tmp/act

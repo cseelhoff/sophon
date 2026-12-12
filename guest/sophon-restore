@@ -120,13 +120,24 @@ inspect_args=(inspect --snapshot "$selected_snapshot")
 summary_json=$(run_restore "${inspect_args[@]}")
 snapshot_id=$(jq -r '.snapshot' <<< "$summary_json")
 snapshot_ts=$(jq -r '.timestamp' <<< "$summary_json")
-mapfile -t group_names < <(jq -r '.groups[].name' <<< "$summary_json")
+mapfile -t group_names < <(jq -r '.groups[] | select(.deployed) | .name' <<< "$summary_json")
+mapfile -t skipped_names < <(jq -r '.groups[] | select(.deployed | not) | .name' <<< "$summary_json")
+if [[ -n $selected_group ]] && (( ${#group_names[@]} == 0 )); then
+    echo "Group '$selected_group' is in snapshot $snapshot_id but is not deployed on this node;" >&2
+    echo "deploy its definition first, then restore it with the same --snapshot $snapshot_id." >&2
+    exit 1
+fi
 (( ${#group_names[@]} > 0 )) || { echo "No stateful groups found to restore in snapshot $snapshot_id." >&2; exit 1; }
 
 joined_groups=$(printf '%s, ' "${group_names[@]}")
 joined_groups=${joined_groups%, }
 printf 'Snapshot : %s (%s)\n' "$snapshot_id" "$snapshot_ts"
 printf 'Services : %s\n' "$joined_groups"
+if (( ${#skipped_names[@]} > 0 )); then
+    joined_skipped=$(printf '%s, ' "${skipped_names[@]}")
+    printf 'Not yet deployed, skipped: %s\n' "${joined_skipped%, }"
+    printf 'Restore these after their definitions are deployed, using --snapshot %s.\n' "$snapshot_id"
+fi
 if (( ! auto_approve )); then
     [[ -t 0 ]] || { echo "Pass --yes for non-interactive recovery." >&2; exit 1; }
     read -r -p 'Restore application state into these services now? [y/N] ' reply

@@ -57,6 +57,12 @@ services:
       - 'sophon.backup.enable=true'
       - 'sophon.backup.group=nexus'
       - 'sophon.backup.paths=/nexus-data/blobs/hosted,/nexus-data/keystores,/nexus-data/etc'
+      # tmp/ holds in-flight blob writes. content/directpath/ is NOT excluded by
+      # path: raw-format repositories (raw-vault, raw-hosted) store caller-named
+      # assets there, so the directory mixes forensics evidence with the orphaned
+      # soft-deleted tree. Soft-deleted payloads are dropped by attribute instead.
+      - 'sophon.backup.exclude=tmp/'
+      - 'sophon.backup.prune-soft-deleted=true'
       - "homepage.group=Platform & Infrastructure"
       - "homepage.name=Nexus"
       - "homepage.icon=nexus.svg"

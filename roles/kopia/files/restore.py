@@ -664,10 +664,29 @@ def plan(api, root, environment, snapshot_id, group):
     return state
 
 
-GROUP_ORDER = ("traefik", "ldap", "keycloak", "gitea")
+# Core dependency order: certificates, identity, SSO, IaC source, then the artifact
+# store that outside workloads pull their images from. Everything else sorts by name
+# after these, so a workload group can never be attempted before Nexus is restored.
+GROUP_ORDER = ("traefik", "ldap", "keycloak", "gitea", "nexus")
 
 
-def inspect_snapshot(environment, snapshot_id, selected_group=None):
+def deployed_groups(live):
+    # ponytail: group names only, from labels alone; parse_spec raises on declaration
+    # errors and inspect must stay a read-only survey that never fails the sweep.
+    names = set()
+    for target in live:
+        labels = (target.get("Config") or {}).get("Labels") or {}
+        if labels.get(backup.PREFIX + "enable") != "true":
+            continue
+        name = (target.get("Name") or "").lstrip("/")
+        group = (labels.get(backup.PREFIX + "group", "").strip()
+                 or labels.get("com.docker.compose.project", "").strip() or name)
+        if backup.NAME.fullmatch(group):
+            names.add(group)
+    return names
+
+
+def inspect_snapshot(environment, snapshot_id, selected_group=None, live=None):
     runtime.connect(environment, readonly=True)
     source = environment["KOPIA_CLIENT_USERNAME"] + "@" + environment["KOPIA_CLIENT_HOSTNAME"] + ":/sophon-state"
     snapshots = json.loads(runtime.kopia(environment, "snapshot", "list", source, "--json"))
@@ -697,11 +716,13 @@ def inspect_snapshot(environment, snapshot_id, selected_group=None):
         if not groups:
             backup.fail(f"Snapshot {chosen['id']} has no restorable state for group '{selected_group}'")
     groups.sort(key=lambda g: (GROUP_ORDER.index(g["name"]) if g["name"] in GROUP_ORDER else len(GROUP_ORDER), g["name"]))
+    present = None if live is None else deployed_groups(live)
     return {
         "snapshot": chosen["id"],
         "timestamp": chosen["endTime"],
         "groups": [
-            {"name": g["name"], "paths": len(g.get("paths", [])), "dumps": len(g.get("dumps", []))}
+            {"name": g["name"], "paths": len(g.get("paths", [])), "dumps": len(g.get("dumps", [])),
+             "deployed": True if present is None else g["name"] in present}
             for g in groups
         ],
     }
@@ -729,10 +750,10 @@ def main():
             print(json.dumps(state_file(root)))
             return 0
         environment = connection_environment(args.connection_stdin)
-        if args.action == "inspect":
-            print(json.dumps(inspect_snapshot(environment, args.snapshot, args.group)))
-            return 0
         api = {"socket": "/socket/podman.sock", "timeout": 3600}
+        if args.action == "inspect":
+            print(json.dumps(inspect_snapshot(environment, args.snapshot, args.group, live=targets(api))))
+            return 0
         with backup.locked(root):
             if args.action in ("apply", "cleanup") and not args.approve:
                 backup.fail("Destructive recovery actions require explicit approval (--approve)")

@@ -92,6 +92,8 @@ arcane_encryption_key: "{{ lookup('env', 'SOPHON_ARCANE_ENCRYPTION_KEY') }}"
 act_runner_version: "0.6.1"
 act_runner_image: "localhost/sophon-act-runner:{{ act_runner_version }}"
 act_runner_image_tarname: "sophon-act-runner_{{ act_runner_version }}.tar"
+act_runner_builder_image: "localhost/sophon-act-runner-builder:{{ act_runner_version }}"
+act_runner_builder_image_tarname: "sophon-act-runner-builder_{{ act_runner_version }}.tar"
 # Existing deployments must keep supplying the same database password.
 gitea_db_password: "{{ lookup('env', 'SOPHON_GITEA_DB_PASSWORD') | default(arcane_admin_password, true) }}"
 nexus_db_password: "{{ lookup('env', 'SOPHON_NEXUS_DB_PASSWORD') | default(arcane_admin_password, true) }}"

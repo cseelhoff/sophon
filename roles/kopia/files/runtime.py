@@ -206,6 +206,7 @@ def start(environment):
               "--enable-quick=true", "--enable-full=true", "--quick-interval=24h", "--full-interval=168h")
         kopia(server_env, "policy", "set", "--global", "--keep-latest=10", "--keep-hourly=24",
               "--keep-daily=14", "--keep-weekly=8", "--keep-monthly=12", "--keep-annual=3",
+              "--compression=zstd",
               "--snapshot-interval=0s", "--ignore-identical-snapshots=false")
         kopia(
             server_env, "policy", "set", "/sophon-state",

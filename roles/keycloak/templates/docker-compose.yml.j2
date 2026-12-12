@@ -37,7 +37,7 @@ services:
       - "homepage.group=Identity & Access"
       - "homepage.name=Keycloak"
       - "homepage.icon=keycloak.svg"
-      - "homepage.href=https://{{ keycloak_hostname }}.{{ keycloak_domain }}"
+      - "homepage.href=https://{{ keycloak_hostname }}.{{ keycloak_domain }}/realms/{{ keycloak_realm }}/account/"
       - "homepage.description=Single sign-on & OIDC identity provider"
       - "traefik.enable=true"
       - "traefik.http.routers.keycloak.entrypoints=websecure"

@@ -361,7 +361,7 @@ def parse_spec(container):
 
     known_top = {
         "enable", "group", "volumes", "exclude", "paths",
-        "ini", "ini.keys",
+        "ini", "ini.keys", "allow-raw-database", "prune-soft-deleted",
         "dump", "dump.name", "dump.user", "dump.restore", "dump.base",
     }
     named_dumps = {}
@@ -381,6 +381,12 @@ def parse_spec(container):
     used_names = set()
     paths = []
     excludes = _parse_excludes(fields.get("exclude", ""))
+    allow_raw_database = fields.get("allow-raw-database", "false")
+    if allow_raw_database not in ("true", "false"):
+        fail("sophon.backup.allow-raw-database must be 'true' or 'false'")
+    prune_deleted = fields.get("prune-soft-deleted", "false")
+    if prune_deleted not in ("true", "false"):
+        fail("sophon.backup.prune-soft-deleted must be 'true' or 'false'")
 
     if "volumes" in fields:
         raw_vols = [entry.strip() for entry in fields["volumes"].split(",") if entry.strip()]
@@ -401,8 +407,8 @@ def parse_spec(container):
                 "optional": False,
                 "exclude": list(excludes),
             })
-    elif excludes:
-        fail("sophon.backup.exclude requires sophon.backup.volumes")
+    elif excludes and "paths" not in fields:
+        fail("sophon.backup.exclude requires sophon.backup.volumes or sophon.backup.paths")
 
     if "paths" in fields:
         raw_paths = [entry.strip() for entry in fields["paths"].split(",") if entry.strip()]
@@ -415,6 +421,8 @@ def parse_spec(container):
                 "volume": vol_name,
                 "path": relpath,
                 "optional": optional,
+                # Patterns are relative to each declared path, not to the volume root.
+                "exclude": list(excludes),
             })
 
     if "ini" in fields:
@@ -475,7 +483,9 @@ def parse_spec(container):
     if not paths and not dumps:
         fail("sophon.backup.enable=true requires at least one volumes, paths, ini, or dump label")
 
-    return {"group": group, "paths": paths, "dumps": dumps}
+    return {"group": group, "paths": paths, "dumps": dumps,
+            "allow_raw_database": allow_raw_database == "true",
+            "prune_soft_deleted": prune_deleted == "true"}
 
 
 def signature(container):
@@ -629,33 +639,120 @@ def clone(source, target):
     return mode
 
 
+def _reachable_without_symlink(staged_dir, candidate):
+    """True when every directory component leading to candidate is a real directory.
+
+    A symlinked component could redirect the delete outside the staging tree, so such
+    a match is left for Kopia's .kopiaignore to handle instead of being removed.
+    """
+    try:
+        relative = candidate.relative_to(staged_dir)
+    except ValueError:
+        return False
+    current = staged_dir
+    for part in relative.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return False
+    return True
+
+
 def apply_volume_excludes(staged_dir, patterns):
     if not patterns:
         return
     staged_dir = Path(staged_dir)
     for raw in patterns:
         cleaned = raw.lstrip("/").rstrip("/")
-        if not cleaned or any(ch in cleaned for ch in "*?[]!") or ".." in cleaned.split("/"):
+        if not cleaned or "!" in cleaned or ".." in cleaned.split("/"):
             continue
-        candidate = staged_dir
-        safe = True
-        for part in PurePosixPath(cleaned).parts:
-            next_path = candidate / part
-            if next_path != staged_dir / cleaned and next_path.is_symlink():
-                safe = False
-                break
-            candidate = next_path
-        if not safe:
-            continue
-        if candidate.is_symlink() or candidate.is_file():
-            candidate.unlink(missing_ok=True)
-        elif candidate.is_dir():
-            shutil.rmtree(candidate)
+        # Prune wildcard patterns too, not just literal paths: leaving them to
+        # .kopiaignore alone keeps excluded bytes in the staging clone, where they
+        # still cost traversal and make the per-group size report overstate.
+        if any(ch in cleaned for ch in "*?["):
+            matches = sorted(staged_dir.glob(cleaned))
+        else:
+            matches = [staged_dir / PurePosixPath(cleaned)]
+        for candidate in matches:
+            if not _reachable_without_symlink(staged_dir, candidate):
+                continue
+            if candidate.is_symlink() or candidate.is_file():
+                candidate.unlink(missing_ok=True)
+            elif candidate.is_dir():
+                shutil.rmtree(candidate)
     ignore_file = staged_dir / ".kopiaignore"
     if ignore_file.is_symlink():
         ignore_file.unlink()
     ignore_file.write_text("\n".join(patterns) + "\n", encoding="utf-8")
     ignore_file.chmod(0o600)
+
+
+# A live storage engine's on-disk floor is fixed at install: preallocated journals,
+# WAL, telemetry and template databases cost the same empty as full. Copying these
+# files is both the largest avoidable payload and not a recoverable export.
+DATABASE_MARKERS = {
+    "WiredTiger": "MongoDB",
+    "WiredTiger.wt": "MongoDB",
+    "mongod.lock": "MongoDB",
+    "PG_VERSION": "PostgreSQL",
+    "postmaster.pid": "PostgreSQL",
+    "ibdata1": "MySQL/MariaDB",
+    "ib_logfile0": "MySQL/MariaDB",
+    "mysql.ibd": "MySQL/MariaDB",
+}
+
+
+SOFT_DELETED = re.compile(r"^deleted\s*=\s*true\s*$", re.MULTILINE)
+
+
+def prune_soft_deleted(staged_dir):
+    """Drop blob-store payloads whose sibling .properties marks them soft-deleted.
+
+    A soft delete only flips an attribute; the payload stays on disk until a
+    compact task runs, which Community Edition cannot schedule over its API. Such
+    bytes are unreachable from any repository, so they are not recoverable state.
+    Keyed on the attribute rather than on a directory, because the caller-named
+    `directpath` tree mixes orphaned blobs with live raw-format assets.
+    """
+    removed = 0
+    for current, _, files in os.walk(staged_dir, followlinks=False):
+        for name in files:
+            if not name.endswith(".properties"):
+                continue
+            attributes = Path(current) / name
+            if attributes.is_symlink():
+                continue
+            try:
+                if not SOFT_DELETED.search(attributes.read_text(errors="replace")):
+                    continue
+            except OSError:
+                continue
+            for sibling in (attributes.with_suffix(".bytes"), attributes):
+                if sibling.is_symlink() or sibling.is_file():
+                    with contextlib.suppress(OSError):
+                        sibling.unlink()
+                        removed += 1
+    return removed
+
+
+def measure(staged):
+    """Return (apparent bytes reaching Kopia, live storage engines found).
+
+    One walk serves both the per-group size report that makes an oversized
+    declaration visible and the guard that refuses it. Runs after pruning, so an
+    excluded database directory neither counts nor trips the guard.
+    """
+    staged = Path(staged)
+    if staged.is_symlink() or not staged.is_dir():
+        return staged.lstat().st_size, set()
+    total = 0
+    engines = set()
+    for current, _, files in os.walk(staged, followlinks=False):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(current, name)).st_size
+            if name in DATABASE_MARKERS:
+                engines.add(DATABASE_MARKERS[name])
+    return total, engines
 
 
 def select_ini(path, keys):
@@ -750,10 +847,24 @@ def collect(api, volumes, root, version, volumes_root="/volumes", run_id=None):
                             fail("INI identity selection requires a regular file, not a symlink or directory")
                         staged_target = member_dir / item["name"]
                         artifact["copy"] = clone(source, staged_target)
-                        if item["path"] == "." and item.get("exclude"):
+                        # Directory declarations prune and stamp .kopiaignore; a selective
+                        # file (acme.json, an INI identity) has nothing to exclude.
+                        if item.get("exclude") and staged_target.is_dir() and not staged_target.is_symlink():
                             apply_volume_excludes(staged_target, item["exclude"])
                         if "ini" in item:
                             select_ini(staged_target, item["ini"])
+                        if member["spec"]["prune_soft_deleted"] and staged_target.is_dir() \
+                                and not staged_target.is_symlink():
+                            artifact["pruned_soft_deleted"] = prune_soft_deleted(staged_target)
+                        artifact["bytes"], engines = measure(staged_target)
+                        if engines and not member["spec"]["allow_raw_database"]:
+                            fail(
+                                f"{member['name']} copies {item['path']} as files, but it holds live "
+                                + "/".join(sorted(engines)) + " storage files. A raw copy of a running "
+                                "database is neither consistent nor restorable: declare "
+                                "sophon.backup.dump with a logical export, exclude the data directory, "
+                                "or set sophon.backup.allow-raw-database=true to accept it knowingly"
+                            )
                     record["paths"].append(artifact)
                 for item in member["spec"]["dumps"]:
                     exported = dump(api, member, item, member_dir / item["name"])
@@ -763,12 +874,18 @@ def collect(api, volumes, root, version, volumes_root="/volumes", run_id=None):
                     if "base" in item:
                         exported["base"] = item["base"]
                     record["dumps"].append(exported)
+            record["bytes"] = (sum(item.get("bytes", 0) for item in record["paths"])
+                               + sum(item["bytes"] for item in record["dumps"]))
             manifest["groups"].append(record)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             manifest["failures"].append({"group": group_name, "error": str(error)})
             shutil.rmtree(group_dir, ignore_errors=True)
+    manifest["bytes"] = sum(record.get("bytes", 0) for record in manifest["groups"])
     manifest["status"] = "failed" if manifest["failures"] else "complete"
     write_json(directory / "manifest.json", manifest)
+    for record in sorted(manifest["groups"], key=lambda entry: -entry.get("bytes", 0)):
+        print(f"group={record['name']} bytes={record.get('bytes', 0)}", file=sys.stderr)
+    print(f"Staged total: {manifest['bytes']} bytes", file=sys.stderr)
     for failure in manifest["failures"]:
         print(f"ERROR group={failure['group']}: {failure['error']}", file=sys.stderr)
     print("Undeclared volumes (not copied): " + ", ".join(undeclared), file=sys.stderr)
