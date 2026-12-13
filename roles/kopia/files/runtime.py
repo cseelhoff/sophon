@@ -10,6 +10,9 @@ import time
 
 import backup
 
+POLICY_BASELINE_NAME = "policy-baseline.json"
+PRIMARY_POLICY_TARGETS = ("(global)", ":/sophon-state")
+
 
 def required(environment, name):
     value = environment.get(name, "")
@@ -47,6 +50,69 @@ def startup_diagnostic(error, environment):
         if value and any(word in name for word in ("PASSWORD", "SECRET", "TOKEN", "PRIVATE_KEY")):
             detail = detail.replace(value, "[redacted]")
     return "KOPIA_STARTUP_ERROR_JSON=" + json.dumps({"message": detail})
+
+
+def policy_export(environment):
+    # ponytail: Kopia's own exported document is the drift reference; unreadable output must never break startup
+    try:
+        raw = kopia(environment, "policy", "export", timeout=60)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return None
+    try:
+        document = json.loads(raw.decode(errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def policy_subset(document, suffixes):
+    """Keep only the policy targets the calling container reconciles, so it never reports another layer's drift."""
+    if document is None:
+        return None
+    return {target: policy for target, policy in document.items()
+            if any(target == suffix or target.endswith(suffix) for suffix in suffixes)}
+
+
+def policy_differences(baseline, current, prefix=""):
+    if isinstance(baseline, dict) and isinstance(current, dict):
+        changed = []
+        for key in sorted(set(baseline) | set(current)):
+            child = f"{prefix}.{key}" if prefix else str(key)
+            changed.extend(policy_differences(baseline.get(key), current.get(key), child))
+        return changed
+    return [] if baseline == current else [prefix or "(policy)"]
+
+
+def read_policy_baseline(path):
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def report_policy_drift(baseline, observed):
+    """Say out loud that out-of-band policy edits are about to be reverted: Kopia itself gives no such warning."""
+    if not baseline or not observed:
+        return []
+    drift = policy_differences(baseline, observed)
+    if drift:
+        print(
+            "WARNING: Kopia snapshot policies changed outside Sophon since the last start and are being "
+            "reverted to the values reconciled from code (roles/kopia/files/runtime.py). Policy edits made "
+            "in the Kopia Web UI or by kopia policy set do NOT survive a container restart. Reverted: "
+            + ", ".join(drift[:20]) + (" ..." if len(drift) > 20 else ""),
+            flush=True,
+        )
+        print("KOPIA_POLICY_DRIFT_JSON=" + json.dumps({"reverted": drift[:20], "count": len(drift)}), flush=True)
+    return drift
+
+
+def policy_document(environment):
+    document = policy_export(control_env(environment))
+    if document is None:
+        raise RuntimeError("Kopia policy export returned no readable document; inspect podman logs kopia")
+    print(json.dumps(document, indent=2, sort_keys=True))
 
 
 def health(environment):
@@ -204,6 +270,9 @@ def start(environment):
         kopia(server_env, "repository", "set-client", "--username=" + client_user, "--hostname=" + client_host)
         kopia(server_env, "maintenance", "set", "--owner=" + client_user + "@" + client_host,
               "--enable-quick=true", "--enable-full=true", "--quick-interval=24h", "--full-interval=168h")
+        baseline_path = source_root / POLICY_BASELINE_NAME
+        report_policy_drift(read_policy_baseline(baseline_path),
+                            policy_subset(policy_export(server_env), PRIMARY_POLICY_TARGETS))
         kopia(server_env, "policy", "set", "--global", "--keep-latest=10", "--keep-hourly=24",
               "--keep-daily=14", "--keep-weekly=8", "--keep-monthly=12", "--keep-annual=3",
               "--compression=zstd",
@@ -217,6 +286,9 @@ def start(environment):
             "--action-command-timeout=" + str(action_timeout) + "s",
             "--snapshot-interval=" + (interval if enabled == "true" else "0s"),
         )
+        reconciled = policy_subset(policy_export(server_env), PRIMARY_POLICY_TARGETS)
+        if reconciled:
+            backup.write_json(baseline_path, reconciled)
 
     server_cmd = [
         "kopia", "server", "start",
@@ -238,10 +310,12 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["health"]:
             health(dict(os.environ))
+        elif sys.argv[1:] == ["policy-export"]:
+            policy_document(dict(os.environ))
         elif not sys.argv[1:]:
             start(dict(os.environ))
         else:
-            raise ValueError("Expected no arguments or health")
+            raise ValueError("Expected no arguments, health or policy-export")
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         print(startup_diagnostic(error, dict(os.environ)), file=sys.stderr)
         sys.exit(1)

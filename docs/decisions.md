@@ -60,7 +60,10 @@ The choices the design rests on, newest understanding first. Each is cheap to st
     identity keys are extracted selectively, and databases export transactional MVCC
     snapshots (`pg_dumpall`, `pg_dump -Fc -Z0`, `slapcat`) over stdout before Kopia
     snapshots the staged tree and cleans up. No host backup units or external cron
-    containers are installed.
+    containers are installed. Policies are reconciled from code on every container start,
+    so Web UI policy edits revert; each start reports what it reverted
+    (`KOPIA_POLICY_DRIFT_JSON`) and Configure exports the live policy document to
+    `artifacts/kopia/policies.json` for review.
 13. **The v3 contract is a clean break.** Only v3 manifests and `sophon.backup.*`
     labels are read. The local `kopia-legacy` tag preserves the old tool for old
     snapshots; there are no compatibility shims. Undeclared named volumes are reported

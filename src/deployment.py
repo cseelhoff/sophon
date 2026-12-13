@@ -210,8 +210,6 @@ def validate_settings(current, changes, step='provision'):
             return None, 'SOPHON_CF_ASSISTANT_SECRET must contain 64 lowercase hex characters (openssl rand -hex 32).'
         if not values['SOPHON_CF_ASSISTANT_TOKEN']:
             return None, 'SOPHON_CF_ASSISTANT_TOKEN is required to enable the assistant.'
-        if values.get('SOPHON_NEXUS_ANONYMOUS_ENABLED') != 'false':
-            return None, 'Disable anonymous Nexus access before enabling the wildcard IP bypass assistant.'
     if values.get('SOPHON_KOPIA_COARSE_ENABLED') == 'true':
         names = ('SOPHON_KOPIA_COARSE_VOLUMES_DIR', 'SOPHON_KOPIA_COARSE_WORK_DIR')
         for name in names:

@@ -148,6 +148,8 @@
           domain: "{{ nexus_domain }}"
           docker_group_port: "{{ nexus_port_docker_group | int }}"
           docker_hosted_port: "{{ nexus_port_docker_hosted | int }}"
+          ui_request_timeout: "{{ nexus_ui_request_timeout | int }}"
+          ui_long_request_timeout: "{{ nexus_ui_long_request_timeout | int }}"
           apt_signing_keypair: "{{ (nexus_apt_key_slurp.content | b64decode) if nexus_apt_key_stat.stat.exists else '' }}"
       register: nexus_configure_run
       changed_when: >-
@@ -157,6 +159,7 @@
         (((nexus_configure_run.stdout | from_json).imported_certs | default(0)) > 0) or
         ((nexus_configure_run.stdout | from_json).created_ldap | default(false)) or
         ((nexus_configure_run.stdout | from_json).changed_realms | default(false)) or
+        ((nexus_configure_run.stdout | from_json).changed_ui_settings | default(false)) or
         ((nexus_configure_run.stdout | from_json).generated_apt_key | default(false)) or
         ('created' in ((nexus_configure_run.stdout | from_json).repositories | default({})).values())
       no_log: true

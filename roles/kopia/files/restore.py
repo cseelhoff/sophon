@@ -452,9 +452,22 @@ SELECT format('DROP OWNED BY %I', rolname) FROM pg_roles WHERE rolname<>:'system
 SQL
 done
 psql -X -q -U "$temp" -d "$database" -v ON_ERROR_STOP=1 -f "$dump" > /tmp/sophon-import.log 2>&1
-psql -X -q -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v temp="$temp" -v database="$database" -v system="$system" <<'SQL'
+psql -X -q -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v database="$database" -v system="$system" <<'SQL'
 ALTER ROLE :"system" NOLOGIN NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 DROP DATABASE :"database";
+SQL
+# Extensions (e.g. pg_trgm in Nexus) and objects without an explicit ALTER OWNER
+# belong to $temp after pg_dumpall import; reassign them before dropping $temp.
+psql -X -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -Atqc "SELECT datname FROM pg_database WHERE datallowconn" > /tmp/sophon-dbs.txt
+while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    psql -X -q -U "$POSTGRES_USER" -d "$target" -v ON_ERROR_STOP=1 -v temp="$temp" -v owner="$POSTGRES_USER" <<'SQL'
+REASSIGN OWNED BY :"temp" TO :"owner";
+DROP OWNED BY :"temp";
+SQL
+done < /tmp/sophon-dbs.txt
+rm -f /tmp/sophon-dbs.txt
+psql -X -q -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v temp="$temp" <<'SQL'
 DROP ROLE :"temp";
 SQL
 '''

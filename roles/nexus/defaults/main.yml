@@ -33,8 +33,13 @@ nexus_fqdn: "{{ nexus_hostname }}.{{ nexus_domain }}"
 nexus_registry_fqdn: "{{ nexus_registry_hostname }}.{{ nexus_domain }}"
 nexus_registry_push_fqdn: "{{ nexus_registry_push_hostname }}.{{ nexus_domain }}"
 
-# Bounded JVM memory so InfraVM runs Keycloak + Nexus + Gitea + Arcane comfortably in 12+ GiB RAM
-nexus_jvm_params: "-Xms1024m -Xmx2048m -XX:MaxDirectMemorySize=1536m -Djava.util.prefs.userRoot=/nexus-data/javaprefs"
+# Bounded JVM memory so InfraVM runs Keycloak + Nexus + Gitea + Arcane comfortably in 12+ GiB RAM.
+# Raise Jetty's idle timeout (default 30s) so large raw/image uploads don't stall on slow links.
+nexus_jvm_params: "-Xms1024m -Xmx2048m -XX:MaxDirectMemorySize=1536m -Djava.util.prefs.userRoot=/nexus-data/javaprefs -Djetty.http.timeout=300000"
+
+# Web UI request timeouts (seconds) applied to the `UI: Settings` (`rapture.settings`) capability
+nexus_ui_request_timeout: 600
+nexus_ui_long_request_timeout: 1800
 
 # Security & accounts
 nexus_admin_user: "admin"

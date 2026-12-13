@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -83,6 +85,53 @@ class CoarseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "restoration"):
                 coarse.capture(volumes, work, source, "fixture")
             self.assertFalse((work / "staging").exists())
+
+    def test_coarse_reports_only_its_own_policy_edits_made_outside_sophon(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            volumes, work, source = (root / name for name in ("volumes", "work", "source"))
+            for path in (volumes, work, source):
+                path.mkdir()
+            env = {
+                "COARSE_VOLUMES": str(volumes), "COARSE_ROOT": str(work), "SOURCE_ROOT": str(source),
+                "KOPIA_CLIENT_USERNAME": "backup", "KOPIA_CLIENT_HOSTNAME": "sophon",
+                "KOPIA_SERVER_PASSWORD": "secret",
+            }
+            document = {
+                "(global)": {"retention": {"keepLatest": 10}},
+                "backup@sophon:/sophon-state": {"scheduling": {"intervalSeconds": 21600}},
+                "backup@sophon:/sophon-coarse": {"retention": {"keepLatest": 4}},
+            }
+
+            def serve_once():
+                def kopia(_environment, *arguments, **_kwargs):
+                    return json.dumps(document).encode() if arguments[:2] == ("policy", "export") else b""
+
+                output = io.StringIO()
+                with patch.dict(coarse.os.environ, env, clear=False), \
+                        patch.object(coarse, "validate_mounts"), \
+                        patch.object(coarse.runtime, "connect"), \
+                        patch.object(coarse.runtime, "kopia", side_effect=kopia), \
+                        patch.object(coarse.runtime, "run_server"), \
+                        patch.object(sys, "argv", ["coarse.py", "serve"]), \
+                        contextlib.redirect_stdout(output):
+                    self.assertEqual(coarse.main(), 0)
+                return output.getvalue()
+
+            first = serve_once()
+            baseline = json.loads((work / "policy-baseline.json").read_text())
+            self.assertEqual(set(baseline), {"backup@sophon:/sophon-coarse"})
+            self.assertNotIn("KOPIA_POLICY_DRIFT_JSON", first)
+
+            # The primary layer's own drift belongs to the kopia container, not to coarse.
+            document["backup@sophon:/sophon-state"]["scheduling"]["intervalSeconds"] = 60
+            document["backup@sophon:/sophon-coarse"]["retention"]["keepLatest"] = 1
+            second = serve_once()
+
+            report = json.loads(second.split("KOPIA_POLICY_DRIFT_JSON=")[1].splitlines()[0])
+            self.assertEqual(report, {"reverted": ["backup@sophon:/sophon-coarse.retention.keepLatest"],
+                                      "count": 1})
+            self.assertNotIn("secret", second)
 
     def test_snapshot_failure_cleans_staging_and_leaves_no_pending_marker(self):
         with tempfile.TemporaryDirectory() as temporary:

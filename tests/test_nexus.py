@@ -37,6 +37,20 @@ class MockNexusState:
         self.ldap_servers: dict[str, dict] = {}
         self.roles: dict[str, dict] = {}
         self.realms: list[str] = ['NexusAuthenticatingRealm', 'NexusAuthorizingRealm']
+        self.capabilities: dict[str, dict] = {
+            'cap-ui-1': {
+                'id': 'cap-ui-1',
+                'type': 'rapture.settings',
+                'typeName': 'UI: Settings',
+                'notes': 'Automatically added',
+                'enabled': True,
+                'properties': {
+                    'title': 'Sonatype Nexus Repository',
+                    'requestTimeout': '60',
+                    'longRequestTimeout': '180',
+                },
+            },
+        }
         self.users: dict[str, dict] = {}
         self.blobstores: dict[str, dict] = {'default': {'name': 'default', 'type': 'File'}}
         self.repositories: dict[str, dict] = {
@@ -124,6 +138,8 @@ def make_nexus_handler(state: MockNexusState):
                 ])
             if path == '/service/rest/v1/security/realms/active':
                 return self._json(200, state.realms)
+            if path == '/service/rest/v1/capabilities':
+                return self._json(200, list(state.capabilities.values()))
             if path == '/service/rest/v1/security/users':
                 return self._json(200, list(state.users.values()))
             if path == '/service/rest/v1/blobstores':
@@ -204,6 +220,13 @@ def make_nexus_handler(state: MockNexusState):
                 return self._empty(204)
             if path == '/service/rest/v1/security/realms/active':
                 state.realms = json.loads(raw)
+                return self._empty(204)
+            if path.startswith('/service/rest/v1/capabilities/'):
+                cid = path.rsplit('/', 1)[-1]
+                if cid not in state.capabilities:
+                    return self._empty(404)
+                body = json.loads(raw)
+                state.capabilities[cid].update(body)
                 return self._empty(204)
             if path.startswith('/service/rest/v1/security/users/'):
                 uid = path.rsplit('/', 1)[-1]
@@ -323,7 +346,10 @@ class NexusTests(unittest.TestCase):
         self.assertTrue(res1['rotated_admin'])
         self.assertTrue(res1['accepted_eula'])
         self.assertTrue(res1['changed_anonymous'])
+        self.assertTrue(res1['changed_ui_settings'])
         self.assertTrue(res1['generated_apt_key'])
+        self.assertEqual(state.capabilities['cap-ui-1']['properties']['requestTimeout'], '600')
+        self.assertEqual(state.capabilities['cap-ui-1']['properties']['longRequestTimeout'], '1800')
         self.assertEqual(state.admin_pw, 'SophonAdminPassword123!')
         self.assertTrue(state.eula['accepted'])
         self.assertFalse(state.anonymous['enabled'])
@@ -349,6 +375,9 @@ class NexusTests(unittest.TestCase):
         self.assertEqual(state.repositories['raw-vault']['storage']['writePolicy'], 'ALLOW_ONCE')
         self.assertEqual(state.repositories['raw-hosted']['storage']['writePolicy'], 'ALLOW')
         self.assertEqual(state.repositories['raw-scratch']['storage']['writePolicy'], 'ALLOW')
+        for raw_repo in ('raw-vault', 'raw-hosted', 'raw-scratch'):
+            self.assertFalse(state.repositories[raw_repo]['storage']['strictContentTypeValidation'], raw_repo)
+        self.assertTrue(state.repositories['maven-releases']['storage']['strictContentTypeValidation'])
         self.assertEqual(
             state.repositories['raw-group']['group']['memberNames'],
             ['raw-vault', 'raw-hosted', 'raw-scratch'],
@@ -365,6 +394,7 @@ class NexusTests(unittest.TestCase):
         self.assertFalse(res2['changed_anonymous'])
         self.assertFalse(res2['generated_apt_key'])
         self.assertFalse(res2['changed_realms'])
+        self.assertFalse(res2['changed_ui_settings'])
         self.assertEqual(len(state.repositories), 25)
 
     @unittest.skipUnless(shutil.which('ansible-playbook'), 'Ansible is required to render templates')
@@ -415,6 +445,7 @@ class NexusTests(unittest.TestCase):
             self.assertIn('if [ ! -s /nexus-data/etc/nexus.secrets.json ]', cmd)
             self.assertIn('if [ ! -s /nexus-data/etc/sophon-pull.password ]', cmd)
             self.assertIn('ldap_certs:/run/secrets/ldap:ro', nexus_svc['volumes'])
+            self.assertIn('-Djetty.http.timeout=300000', nexus_svc['environment']['INSTALL4J_ADD_VM_PARAMS'])
             self.assertEqual(nexus_compose['volumes']['ldap_certs']['name'], 'openldap_ldap_certs')
 
             traefik_tpl = (ROOT / 'roles/traefik/templates/docker-compose.yml.j2').read_text()

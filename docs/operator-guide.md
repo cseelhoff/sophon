@@ -165,7 +165,7 @@ Click `/sophon-state` and choose any snapshot timestamp to browse directories or
 <summary>Notes: Kopia Web UI capabilities vs. InfraVM CLI</summary>
 
 - **Supported in the Kopia Web UI:** Browsing snapshot history and sizes, downloading individual files, and clicking **Snapshot Now** on `/sophon-state` (which automatically runs Sophon's native before/after snapshot actions—hot database dumps, volume reflink staging, and cleanup).
-- **Use the InfraVM CLI instead of the Web UI for:** Restoring containers (`sophon-restore` replays PostgreSQL/LDAP dumps and merges secrets; Kopia mounts `/volumes` read-only, so the UI **Restore** button cannot restore live containers) and changing snapshot policies (Sophon reconciles Kopia policies from code).
+- **Use the InfraVM CLI instead of the Web UI for:** Restoring containers (`sophon-restore` replays PostgreSQL/LDAP dumps and merges secrets; Kopia mounts `/volumes` read-only, so the UI **Restore** button cannot restore live containers) and changing snapshot policies. **Sophon reconciles Kopia policies from code on every container start, so a schedule or retention value edited in the Web UI silently reverts at the next restart** — change `roles/kopia/files/runtime.py` (or `coarse.py`) and rerun Configure instead. A reverted edit is reported in `podman logs kopia` and as a Configure warning, and the policies Kopia actually holds are exported to `artifacts/kopia/policies.json` after each deployment (`podman exec kopia python3 /app/runtime.py policy-export` on demand).
 
 </details>
 
@@ -238,7 +238,7 @@ The Cloudflare assistant is a separate, optional service in the `cloudflared` Co
 
    | Setting | Value |
    |---|---|
-   | `SOPHON_NEXUS_ANONYMOUS_ENABLED` | `false`. Verify Git, package, and registry access require native authentication before opting in. |
+   | `SOPHON_NEXUS_ANONYMOUS_ENABLED` | Optional (`false` recommended). If left `true`, anyone sharing an enrolled public IP can pull from Nexus anonymously. |
    | `SOPHON_CF_ASSISTANT_ENABLED` | `true` to install the assistant when the tunnel is enabled. |
    | `SOPHON_CF_ASSISTANT_TOKEN` | Separate account-scoped Cloudflare API token with **Access: Apps and Policies Write**. |
    | `SOPHON_CF_ASSISTANT_SECRET` | `openssl rand -hex 32`. Retain the same key for disaster recovery; it also derives the scoped Keycloak client secret. |

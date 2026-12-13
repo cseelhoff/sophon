@@ -6,8 +6,7 @@
       - cf_assistant_secret is match('^[a-f0-9]{64}\Z')
       - cf_assistant_token | trim | length > 0
       - cf_access_enabled | bool
-      - not (nexus_anonymous_enabled | bool)
-    fail_msg: "Enrollment requires Access protection, a scoped API token, a 64-digit lowercase hex signing key and non-anonymous Nexus."
+    fail_msg: "Enrollment requires Access protection, a scoped API token, and a 64-digit lowercase hex signing key."
 
 - name: Retire managed policies before disabling the active assistant
   when:

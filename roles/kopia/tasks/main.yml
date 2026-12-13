@@ -147,6 +147,81 @@
     fail_msg: "Initial Kopia backup failed or was incomplete: {{ kopia_initial_backup.stdout }}"
   when: kopia_backups_enabled | bool
 
+- name: Surface out-of-band Kopia policy edits that the reconcile reverted
+  block:
+    - name: Read recent backup logs privately for a policy drift report
+      ansible.builtin.command:
+        argv:
+          - docker
+          - --host
+          - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+          - container
+          - logs
+          - --tail
+          - "400"
+          - kopia
+      register: kopia_policy_logs
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: Extract only the structured policy drift report
+      ansible.builtin.set_fact:
+        kopia_policy_drift: "{{ ((kopia_policy_logs.stdout | default('')) ~ '\n' ~ (kopia_policy_logs.stderr | default(''))) | regex_findall('KOPIA_POLICY_DRIFT_JSON=(\\{[^\\r\\n]*\\})') }}"
+      no_log: true
+
+    - name: Warn that Kopia Web UI policy edits do not survive a restart
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: at its last start the backup container found Kopia snapshot policies that had been
+          changed outside Sophon, and reverted them to the values reconciled from
+          roles/kopia/files/runtime.py. Reverted settings:
+          {{ (kopia_policy_drift | last | from_json).reverted | join(', ') }}. Policy edits made in the
+          Kopia Web UI or with kopia policy set are overwritten every time the container starts — change
+          the code and rerun Configure instead.
+      when: kopia_policy_drift | length > 0
+
+- name: Record the reconciled Kopia policy document as a reviewable artifact
+  block:
+    - name: Export the policies Kopia actually holds
+      ansible.builtin.command:
+        argv:
+          - docker
+          - --host
+          - "{{ compose_engine_host | default('unix:///var/run/docker.sock') }}"
+          - exec
+          - kopia
+          - python3
+          - /app/runtime.py
+          - policy-export
+      register: kopia_policy_export
+      failed_when: false
+      changed_when: false
+
+    - name: Ensure the local Kopia artifacts directory exists
+      ansible.builtin.file:
+        path: "{{ kopia_policy_artifacts_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      when: kopia_policy_export.rc == 0
+
+    - name: Persist the exported policy document for review
+      ansible.builtin.copy:
+        content: "{{ kopia_policy_export.stdout }}\n"
+        dest: "{{ kopia_policy_export_path }}"
+        mode: "0600"
+      delegate_to: localhost
+      when: kopia_policy_export.rc == 0
+
+    - name: Report where the exported policy document landed
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Kopia policies exported to ' ~ kopia_policy_export_path ~
+             ' (reviewable record of the schedule, retention and snapshot actions Kopia holds).'
+             if kopia_policy_export.rc == 0 else
+             'Could not export Kopia policies; inspect podman logs kopia. Deployment is unaffected.' }}
+
 - name: Report the management-independent backup command
   ansible.builtin.debug:
     msg: "Kopia ready. Run an on-demand backup from the console: podman exec kopia python3 /app/backup.py run"

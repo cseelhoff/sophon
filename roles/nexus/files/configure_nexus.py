@@ -274,12 +274,17 @@ def _proxy_common(remote_url: str, blob_store: str = "proxy-cache") -> dict[str,
     }
 
 
-def _hosted_common(blob_store: str = "hosted", write_policy: str = "ALLOW") -> dict[str, Any]:
+def _hosted_common(
+    blob_store: str = "hosted",
+    write_policy: str = "ALLOW",
+    *,
+    strict_content_type_validation: bool = True,
+) -> dict[str, Any]:
     return {
         "online": True,
         "storage": {
             "blobStoreName": blob_store,
-            "strictContentTypeValidation": True,
+            "strictContentTypeValidation": strict_content_type_validation,
             "writePolicy": write_policy,
         },
     }
@@ -511,7 +516,7 @@ def build_repository_specs(
             "hosted",
             {
                 "name": "raw-vault",
-                **_hosted_common("hosted", "ALLOW_ONCE"),
+                **_hosted_common("hosted", "ALLOW_ONCE", strict_content_type_validation=False),
                 "raw": {"contentDisposition": "ATTACHMENT"},
             },
             False,
@@ -521,7 +526,7 @@ def build_repository_specs(
             "hosted",
             {
                 "name": "raw-hosted",
-                **_hosted_common("hosted", "ALLOW"),
+                **_hosted_common("hosted", "ALLOW", strict_content_type_validation=False),
                 "raw": {"contentDisposition": "ATTACHMENT"},
             },
             False,
@@ -531,7 +536,7 @@ def build_repository_specs(
             "hosted",
             {
                 "name": "raw-scratch",
-                **_hosted_common("scratch", "ALLOW"),
+                **_hosted_common("scratch", "ALLOW", strict_content_type_validation=False),
                 "raw": {"contentDisposition": "ATTACHMENT"},
             },
             False,
@@ -923,6 +928,49 @@ def ensure_repositories(
     return outcomes
 
 
+def ensure_ui_settings(
+    client: NexusClient,
+    *,
+    request_timeout: int = 600,
+    long_request_timeout: int = 1800,
+) -> bool:
+    """Ensure the `UI: Settings` (`rapture.settings`) capability has the desired timeouts."""
+    status, caps = client.request("GET", "/service/rest/v1/capabilities", expected=(200, 404))
+    if status != 200 or not isinstance(caps, list):
+        return False
+    ui_cap = next(
+        (c for c in caps if isinstance(c, dict) and c.get("type") == "rapture.settings"),
+        None,
+    )
+    if ui_cap is None or not ui_cap.get("id"):
+        return False
+
+    props = dict(ui_cap.get("properties") or {})
+    desired_req = str(int(request_timeout))
+    desired_long = str(int(long_request_timeout))
+    if (
+        bool(ui_cap.get("enabled"))
+        and str(props.get("requestTimeout", "")) == desired_req
+        and str(props.get("longRequestTimeout", "")) == desired_long
+    ):
+        return False
+
+    props["requestTimeout"] = desired_req
+    props["longRequestTimeout"] = desired_long
+    client.request(
+        "PUT",
+        f"/service/rest/v1/capabilities/{urllib.parse.quote(str(ui_cap['id']))}",
+        body={
+            "type": ui_cap["type"],
+            "notes": ui_cap.get("notes") or "",
+            "enabled": True,
+            "properties": props,
+        },
+        expected=(200, 204),
+    )
+    return True
+
+
 def configure_all(cfg: dict[str, Any]) -> dict[str, Any]:
     client = NexusClient(cfg["base_url"], verify_tls=bool(cfg.get("verify_tls", False)))
     wait_until_ready(client, timeout_sec=int(cfg.get("timeout_sec", 300)))
@@ -945,6 +993,11 @@ def configure_all(cfg: dict[str, Any]) -> dict[str, Any]:
         domain=cfg["domain"],
     )
     changed_realms = ensure_realms(client)
+    changed_ui_settings = ensure_ui_settings(
+        client,
+        request_timeout=int(cfg.get("ui_request_timeout", 600)),
+        long_request_timeout=int(cfg.get("ui_long_request_timeout", 1800)),
+    )
     ensure_blobstores_and_purge_default(client)
 
     apt_keypair = cfg.get("apt_signing_keypair") or ""
@@ -969,6 +1022,7 @@ def configure_all(cfg: dict[str, Any]) -> dict[str, Any]:
         "imported_certs": imported_certs,
         "created_ldap": created_ldap,
         "changed_realms": changed_realms,
+        "changed_ui_settings": changed_ui_settings,
         "generated_apt_key": generated_apt_key,
         "apt_signing_keypair": apt_keypair if generated_apt_key else "",
         "apt_signing_public_key": apt_public if generated_apt_key else "",

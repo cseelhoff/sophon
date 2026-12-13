@@ -202,6 +202,9 @@ def serve(environment):
     client_user = runtime.required(server_env, "KOPIA_CLIENT_USERNAME")
     client_host = runtime.required(server_env, "KOPIA_CLIENT_HOSTNAME")
     runtime.kopia(server_env, "repository", "set-client", "--username=" + client_user, "--hostname=" + client_host)
+    baseline_path = work / runtime.POLICY_BASELINE_NAME
+    runtime.report_policy_drift(runtime.read_policy_baseline(baseline_path),
+                                runtime.policy_subset(runtime.policy_export(server_env), (":" + TARGET,)))
     runtime.kopia(
         server_env, "policy", "set", TARGET,
         "--keep-latest=4", "--keep-hourly=0", "--keep-daily=0",
@@ -214,6 +217,9 @@ def serve(environment):
         "--action-command-timeout=900s",
         "--snapshot-interval=" + server_env.get("KOPIA_COARSE_INTERVAL", "168h"),
     )
+    reconciled = runtime.policy_subset(runtime.policy_export(server_env), (":" + TARGET,))
+    if reconciled:
+        backup.write_json(baseline_path, reconciled)
     runtime.run_server(
         ["kopia", "server", "start", "--address=" + server_env["KOPIA_SERVER_ADDRESS"],
          "--insecure", "--control-api", "--enable-actions", "--shutdown-grace-period=180s"],

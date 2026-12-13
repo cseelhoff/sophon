@@ -65,6 +65,31 @@ the policy on `/sophon-state` with:
 
 and runs `kopia server start --enable-actions` directly as the long-lived process.
 
+> **Policies are reconciled from code on every container start, and Kopia will not warn you.**
+> `runtime.py` reapplies the global retention policy and the `/sophon-state` policy each time the
+> `kopia` container starts, and `coarse.py` does the same for `/sophon-coarse`. A policy edited in the
+> Kopia Web UI (or with `kopia policy set` inside the container) therefore **silently reverts at the next
+> restart**. To change a schedule, retention ladder or action, change it here and rerun Configure.
+>
+> Sophon makes the revert visible rather than silent: each container records the policy it reconciled
+> (`/source/policy-baseline.json`, `/coarse/policy-baseline.json`), compares it against what the
+> repository actually holds at the next start, and on a difference logs a warning plus a one-line
+> `KOPIA_POLICY_DRIFT_JSON={...}` report naming the reverted settings. Configure surfaces that report as a
+> deployment warning. Each container only reports drift on the targets it owns.
+
+### Reviewing the policies Kopia actually holds
+
+Configure exports Kopia's own policy document after each deployment to `artifacts/kopia/policies.json`
+(`0600`, outside Git and the backups) so the schedule, retention and snapshot actions can be reviewed and
+diffed without reading Python. Run it on demand from the InfraVM console:
+
+```sh
+sudo -u sophon podman exec kopia python3 /app/runtime.py policy-export
+```
+
+The document contains no credentials. It is a record of live state, not the source of truth: `runtime.py`
+and `coarse.py` are.
+
 Whenever a scheduled snapshot fires—or whenever an operator clicks **Snapshot Now**
 on `/sophon-state` in the Kopia Web UI or runs `podman exec kopia python3 /app/backup.py run`:
 
